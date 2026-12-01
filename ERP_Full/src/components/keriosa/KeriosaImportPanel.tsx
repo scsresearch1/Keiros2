@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { Building, Complex, Floor, KeriosaImport, LocationType, SiteProperty } from '../../data/schema'
 import { useErpData } from '../../data/ErpDataProvider'
-import { fetchAllKeriosaLocks } from '../../keriosa/keriosaClient'
+import { fetchNewKeriosaLocks } from '../../keriosa/keriosaClient'
 import {
   applyKeriosaImport,
   buildKeriosaImport,
@@ -41,11 +41,50 @@ function placeKey(row: KeriosaImport) {
   return parts.join('|')
 }
 
+function hasValidCoords(latitude: number, longitude: number) {
+  return Number.isFinite(latitude) && Number.isFinite(longitude) && !(latitude === 0 && longitude === 0)
+}
+
 function coordKey(row: KeriosaImport) {
   const { latitude, longitude } = row.proposed
-  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return ''
-  if (latitude === 0 && longitude === 0) return ''
+  if (!hasValidCoords(latitude, longitude)) return ''
   return `${latitude.toFixed(5)},${longitude.toFixed(5)}`
+}
+
+function googleMapsUrl(latitude: number, longitude: number) {
+  return `https://www.google.com/maps?q=${latitude},${longitude}`
+}
+
+function CoordsWithMapsLink({
+  latitude,
+  longitude,
+  elevation,
+}: {
+  latitude: number
+  longitude: number
+  elevation?: number | string
+}) {
+  if (!hasValidCoords(latitude, longitude)) return <span>—</span>
+  const elev =
+    elevation !== undefined && elevation !== '' && Number.isFinite(Number(elevation))
+      ? ` · ${elevation} m`
+      : ''
+  return (
+    <span className="k-coords-cell">
+      <code>
+        {latitude}, {longitude}
+        {elev}
+      </code>
+      <a
+        className="k-maps-link"
+        href={googleMapsUrl(latitude, longitude)}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        View on Google Maps <span aria-hidden>↗</span>
+      </a>
+    </span>
+  )
 }
 
 function parseConfidence(raw: string | undefined): { pct: number; label: string } | null {
@@ -228,6 +267,11 @@ export function KeriosaImportPanel() {
   const [confirmed, setConfirmed] = useState(false)
 
   const syncInFlight = useRef(false)
+  const knownLockKeysRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    knownLockKeysRef.current = new Set(data.keriosaImports.map((i) => i.lockKey))
+  }, [data.keriosaImports])
+
   const syncLocks = useCallback(
     async (opts?: { quiet?: boolean }) => {
       const quiet = Boolean(opts?.quiet)
@@ -238,30 +282,26 @@ export function KeriosaImportPanel() {
         setSyncError(null)
       }
       try {
-        const locks = await fetchAllKeriosaLocks()
-        const existing = new Map(data.keriosaImports.map((i) => [i.lockKey, i]))
-        let added = 0
-        for (const { lockKey, data: raw } of locks) {
-          if (existing.has(lockKey)) continue
-          const row = buildKeriosaImport(
-            lockKey,
-            raw,
-            data.complexes,
-            data.buildings,
-            data.floors,
-          )
-          await upsert('keriosaImports', row)
-          added += 1
+        // Only pull keys ERP does not already have (shallow list + parallel GETs).
+        const locks = await fetchNewKeriosaLocks(knownLockKeysRef.current)
+        if (!locks.length) {
+          if (!quiet) setNotice('No new locks — pending list is up to date.')
+          return
         }
-        if (added > 0) {
-          setNotice(`${added} new field lock(s) ready for review.`)
-        } else if (!quiet) {
-          setNotice(
-            locks.length
-              ? 'No new locks — pending list is up to date.'
-              : 'No locked records found in Keriosa.',
-          )
+
+        const rows = locks.map(({ lockKey, data: raw }) =>
+          buildKeriosaImport(lockKey, raw, data.complexes, data.buildings, data.floors),
+        )
+        // Optimistic: mark keys known before writes so overlapping polls skip them.
+        for (const row of rows) knownLockKeysRef.current.add(row.lockKey)
+
+        // Parallel Firestore upserts in small batches (was sequential → minutes).
+        const BATCH = 8
+        for (let i = 0; i < rows.length; i += BATCH) {
+          const chunk = rows.slice(i, i + BATCH)
+          await Promise.all(chunk.map((row) => upsert('keriosaImports', row)))
         }
+        setNotice(`${rows.length} new field lock(s) ready for review.`)
       } catch (err) {
         // Quiet polls: keep the last good list; only surface errors on manual refresh.
         if (!quiet) {
@@ -272,7 +312,7 @@ export function KeriosaImportPanel() {
         if (!quiet) setSyncing(false)
       }
     },
-    [data.buildings, data.complexes, data.floors, data.keriosaImports, upsert],
+    [data.buildings, data.complexes, data.floors, upsert],
   )
 
   const syncLocksRef = useRef(syncLocks)
@@ -287,7 +327,7 @@ export function KeriosaImportPanel() {
 
   // While this panel is open, pull Keriosa often so phone "Lock coordinates" shows here quickly.
   useEffect(() => {
-    const POLL_MS = 5000
+    const POLL_MS = 3000
     const tick = () => {
       if (document.visibilityState !== 'visible') return
       void syncLocksRef.current({ quiet: true })
@@ -619,7 +659,7 @@ export function KeriosaImportPanel() {
       <Panel title="Field locks from Keriosa">
         <p className="k-panel__lede">
           Locked GPS points in Keriosa appear here for review before they become ERP locations.
-          This list auto-refreshes every few seconds while open (phone lock → ERP promptly).
+          Auto-checks every ~3s for <strong>new</strong> phone locks only (not a full re-download).
           Mapping: <strong>property → complex</strong>, <strong>building → building</strong>,{' '}
           <strong>floor → floor</strong>, <strong>house → unit</strong> (type from{' '}
           <code>point_type</code>). Duplicate locks are highlighted.
@@ -754,6 +794,7 @@ export function KeriosaImportPanel() {
                     aria-label="Select all filtered"
                   />,
                   'Locked at',
+                  'Coordinates',
                   'Keriosa → ERP',
                   'Device',
                   'Confidence',
@@ -777,6 +818,11 @@ export function KeriosaImportPanel() {
                     aria-label={`Select ${row.proposed.unitName}`}
                   />,
                   row.lockedAt,
+                  <CoordsWithMapsLink
+                    key={`coords-${row.id}`}
+                    latitude={row.proposed.latitude}
+                    longitude={row.proposed.longitude}
+                  />,
                   <span key={`map-${row.id}`} className="k-keriosa-map-cell">
                     <span>{row.source.property || '—'}</span>
                     <MappingArrow />
@@ -922,7 +968,11 @@ export function KeriosaImportPanel() {
                     </dd>
                     <dt>Coordinates</dt>
                     <dd>
-                      {review.proposed.latitude}, {review.proposed.longitude} · {review.proposed.elevation} m
+                      <CoordsWithMapsLink
+                        latitude={review.proposed.latitude}
+                        longitude={review.proposed.longitude}
+                        elevation={review.proposed.elevation}
+                      />
                     </dd>
                   </dl>
                 </div>

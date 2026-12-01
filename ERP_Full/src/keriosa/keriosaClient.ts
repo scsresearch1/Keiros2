@@ -15,7 +15,7 @@ async function fetchJson<T>(path: string): Promise<T> {
   return JSON.parse(text) as T
 }
 
-/** List lock timestamp keys under keiros/locked. */
+/** List lock timestamp keys under keiros/locked (cheap shallow query). */
 export async function listKeriosaLockKeys(): Promise<string[]> {
   const shallow = await fetchJson<Record<string, true> | null>('/keiros/locked.json?shallow=true')
   if (!shallow || typeof shallow !== 'object') return []
@@ -27,20 +27,47 @@ export async function fetchKeriosaLock(lockKey: string): Promise<KeriosaLockRaw 
   return fetchJson<KeriosaLockRaw | null>(`/keiros/locked/${encoded}.json`)
 }
 
-/**
- * Load all field locks in one RTDB request.
- * Avoids N+1 per-key HTTP (hundreds of locks made "Checking Keriosa…" hang).
- */
-export async function fetchAllKeriosaLocks(): Promise<KeriosaLockedEntry[]> {
-  const tree = await fetchJson<Record<string, KeriosaLockRaw> | null>('/keiros/locked.json')
-  if (!tree || typeof tree !== 'object') return []
-  const rows: KeriosaLockedEntry[] = []
-  for (const [lockKey, data] of Object.entries(tree)) {
-    if (data && typeof data === 'object') {
-      rows.push({ lockKey, data })
+async function mapPool<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (!items.length) return []
+  const out: R[] = new Array(items.length)
+  let next = 0
+  async function run() {
+    while (next < items.length) {
+      const i = next
+      next += 1
+      out[i] = await worker(items[i])
     }
   }
-  // Newest first (timestamp / push keys sort lexicographically for our writers).
-  rows.sort((a, b) => b.lockKey.localeCompare(a.lockKey))
-  return rows
+  const runners = Array.from({ length: Math.min(concurrency, items.length) }, () => run())
+  await Promise.all(runners)
+  return out
+}
+
+/**
+ * Fetch only locks not already known to ERP.
+ * Shallow key list first, then parallel GET for missing keys — seconds for a phone lock,
+ * not minutes downloading the whole RTDB tree.
+ */
+export async function fetchNewKeriosaLocks(
+  knownLockKeys: Iterable<string>,
+): Promise<KeriosaLockedEntry[]> {
+  const known = new Set(knownLockKeys)
+  const keys = await listKeriosaLockKeys()
+  const missing = keys.filter((k) => !known.has(k))
+  if (!missing.length) return []
+
+  const fetched = await mapPool(missing, 10, async (lockKey) => {
+    const data = await fetchKeriosaLock(lockKey)
+    return data && typeof data === 'object' ? ({ lockKey, data } as KeriosaLockedEntry) : null
+  })
+  return fetched.filter((row): row is KeriosaLockedEntry => row != null)
+}
+
+/** @deprecated Prefer fetchNewKeriosaLocks — kept for rare full dumps. */
+export async function fetchAllKeriosaLocks(): Promise<KeriosaLockedEntry[]> {
+  return fetchNewKeriosaLocks([])
 }

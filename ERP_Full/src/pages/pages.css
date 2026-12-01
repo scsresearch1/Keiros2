@@ -450,6 +450,36 @@ button.k-map-pin.is-selected {
   line-height: 1.55;
 }
 
+.k-coords-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.k-coords-cell code {
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.k-maps-link {
+  color: var(--text-primary);
+  font-size: 0.74rem;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 0.18em;
+}
+
+.k-maps-link:hover {
+  color: var(--keiros-blue);
+  text-decoration-style: solid;
+}
+
 .k-map-arrow {
   margin: 0 0.35rem;
   color: var(--text-muted);
