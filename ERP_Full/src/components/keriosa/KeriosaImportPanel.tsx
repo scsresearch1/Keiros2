@@ -227,45 +227,78 @@ export function KeriosaImportPanel() {
   const [mapped, setMapped] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
 
-  const syncLocks = useCallback(async () => {
-    setSyncing(true)
-    setSyncError(null)
-    try {
-      const locks = await fetchAllKeriosaLocks()
-      const existing = new Map(data.keriosaImports.map((i) => [i.lockKey, i]))
-      let added = 0
-      for (const { lockKey, data: raw } of locks) {
-        if (existing.has(lockKey)) continue
-        const row = buildKeriosaImport(
-          lockKey,
-          raw,
-          data.complexes,
-          data.buildings,
-          data.floors,
-        )
-        await upsert('keriosaImports', row)
-        added += 1
+  const syncInFlight = useRef(false)
+  const syncLocks = useCallback(
+    async (opts?: { quiet?: boolean }) => {
+      const quiet = Boolean(opts?.quiet)
+      if (syncInFlight.current) return
+      syncInFlight.current = true
+      if (!quiet) {
+        setSyncing(true)
+        setSyncError(null)
       }
-      setNotice(
-        added
-          ? `${added} new field lock(s) ready for review.`
-          : locks.length
-            ? 'No new locks — pending list is up to date.'
-            : 'No locked records found in Keriosa.',
-      )
-    } catch (err) {
-      setSyncError(err instanceof Error ? err.message : 'Could not reach Keriosa database.')
-    } finally {
-      setSyncing(false)
-    }
-  }, [data.buildings, data.complexes, data.floors, data.keriosaImports, upsert])
+      try {
+        const locks = await fetchAllKeriosaLocks()
+        const existing = new Map(data.keriosaImports.map((i) => [i.lockKey, i]))
+        let added = 0
+        for (const { lockKey, data: raw } of locks) {
+          if (existing.has(lockKey)) continue
+          const row = buildKeriosaImport(
+            lockKey,
+            raw,
+            data.complexes,
+            data.buildings,
+            data.floors,
+          )
+          await upsert('keriosaImports', row)
+          added += 1
+        }
+        if (added > 0) {
+          setNotice(`${added} new field lock(s) ready for review.`)
+        } else if (!quiet) {
+          setNotice(
+            locks.length
+              ? 'No new locks — pending list is up to date.'
+              : 'No locked records found in Keriosa.',
+          )
+        }
+      } catch (err) {
+        // Quiet polls: keep the last good list; only surface errors on manual refresh.
+        if (!quiet) {
+          setSyncError(err instanceof Error ? err.message : 'Could not reach Keriosa database.')
+        }
+      } finally {
+        syncInFlight.current = false
+        if (!quiet) setSyncing(false)
+      }
+    },
+    [data.buildings, data.complexes, data.floors, data.keriosaImports, upsert],
+  )
+
+  const syncLocksRef = useRef(syncLocks)
+  syncLocksRef.current = syncLocks
 
   const initialSync = useRef(false)
   useEffect(() => {
     if (initialSync.current) return
     initialSync.current = true
-    void syncLocks()
-  }, [syncLocks])
+    void syncLocksRef.current()
+  }, [])
+
+  // While this panel is open, pull Keriosa often so phone "Lock coordinates" shows here quickly.
+  useEffect(() => {
+    const POLL_MS = 5000
+    const tick = () => {
+      if (document.visibilityState !== 'visible') return
+      void syncLocksRef.current({ quiet: true })
+    }
+    const id = window.setInterval(tick, POLL_MS)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [])
 
   function openReview(row: KeriosaImport) {
     setReviewId(row.id)
@@ -586,6 +619,7 @@ export function KeriosaImportPanel() {
       <Panel title="Field locks from Keriosa">
         <p className="k-panel__lede">
           Locked GPS points in Keriosa appear here for review before they become ERP locations.
+          This list auto-refreshes every few seconds while open (phone lock → ERP promptly).
           Mapping: <strong>property → complex</strong>, <strong>building → building</strong>,{' '}
           <strong>floor → floor</strong>, <strong>house → unit</strong> (type from{' '}
           <code>point_type</code>). Duplicate locks are highlighted.

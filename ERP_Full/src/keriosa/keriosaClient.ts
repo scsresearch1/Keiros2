@@ -27,14 +27,20 @@ export async function fetchKeriosaLock(lockKey: string): Promise<KeriosaLockRaw 
   return fetchJson<KeriosaLockRaw | null>(`/keiros/locked/${encoded}.json`)
 }
 
+/**
+ * Load all field locks in one RTDB request.
+ * Avoids N+1 per-key HTTP (hundreds of locks made "Checking Keriosa…" hang).
+ */
 export async function fetchAllKeriosaLocks(): Promise<KeriosaLockedEntry[]> {
-  const keys = await listKeriosaLockKeys()
+  const tree = await fetchJson<Record<string, KeriosaLockRaw> | null>('/keiros/locked.json')
+  if (!tree || typeof tree !== 'object') return []
   const rows: KeriosaLockedEntry[] = []
-  for (const lockKey of keys) {
-    const data = await fetchKeriosaLock(lockKey)
+  for (const [lockKey, data] of Object.entries(tree)) {
     if (data && typeof data === 'object') {
       rows.push({ lockKey, data })
     }
   }
+  // Newest first (timestamp / push keys sort lexicographically for our writers).
+  rows.sort((a, b) => b.lockKey.localeCompare(a.lockKey))
   return rows
 }
