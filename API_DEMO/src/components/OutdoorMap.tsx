@@ -23,6 +23,7 @@ import {
   metersBetween,
   remainingInsidePath,
   resolveOutdoorLegs,
+  snapWalkOntoSidewalk,
   type OutdoorLeg,
 } from '../outdoorLegs'
 
@@ -1056,10 +1057,10 @@ export function OutdoorMap({
         }
 
         if (liveWalk && storedPath.length > 1) {
-          const near = storedPath.some((point) => metersBetween(liveOrigin, point) <= 55)
+          const snapped = snapWalkOntoSidewalk(liveOrigin, storedPath)
           let path: google.maps.LatLngLiteral[]
-          if (near || result.insideRoute?.outside === false) {
-            path = remainingInsidePath(liveOrigin, storedPath)
+          if (snapped) {
+            path = snapped
           } else {
             let approach: google.maps.LatLngLiteral[] = []
             try {
@@ -1181,8 +1182,9 @@ export function OutdoorMap({
         // Prefer server walk only when it already looks like a Google/pedestrian path.
         // OSRM/server stubs often sit in drive aisles — re-route client-side (Google first).
         if (leg.mode === 'WALK' && storedPath.length > 1) {
+          const snapped = snapWalkOntoSidewalk(leg.from, storedPath)
           const gate = storedPath[0]
-          const outside = metersBetween(leg.from, gate) > 55
+          const outside = !snapped && metersBetween(leg.from, gate) > 55
           let approach: google.maps.LatLngLiteral[] = []
           if (outside) {
             try {
@@ -1193,11 +1195,13 @@ export function OutdoorMap({
               /* saved points still draw */
             }
           }
-          const path = !outside
-            ? remainingInsidePath(leg.from, storedPath)
-            : approach.length > 1
-              ? [...approach.slice(0, -1), ...storedPath]
-              : storedPath
+          const path = snapped
+            ? snapped
+            : !outside
+              ? remainingInsidePath(leg.from, storedPath, 150)
+              : approach.length > 1
+                ? [...approach.slice(0, -1), ...storedPath]
+                : storedPath
           if (path.length > 1) {
             corridorWalk.push(...path)
             drawPath(path, path[0], path[path.length - 1], 'walk-dots', 22)

@@ -1,6 +1,11 @@
 import { stitchOutdoorWithIndoor, type JourneyStep, type NavigateResult } from './api'
 import { fetchRoadRouteLive } from './googleRoute'
-import { AT_ENTRANCE_M, insideRouteLatLngs, metersBetween, remainingInsidePath } from './outdoorLegs'
+import {
+  AT_ENTRANCE_M,
+  insideRouteLatLngs,
+  metersBetween,
+  snapWalkOntoSidewalk,
+} from './outdoorLegs'
 import {
   fetchOsrmDrivingRoute,
   fetchPedestrianRoute,
@@ -90,9 +95,9 @@ export async function rerouteFromLiveFix(
     if (walking) {
       const fromLit = toLit(fix)
       const stored = insideRouteLatLngs(result)
-      const nearStored = stored.some((point) => metersBetween(fromLit, point) <= 55)
+      const snapped = stored.length > 1 ? snapWalkOntoSidewalk(fromLit, stored) : null
       const walkTarget =
-        stored.length > 1 && result.insideRoute?.outside && !nearStored
+        stored.length > 1 && result.insideRoute?.outside && !snapped
           ? {
               latitude: result.insideRoute.handoff.latitude,
               longitude: result.insideRoute.handoff.longitude,
@@ -107,7 +112,7 @@ export async function rerouteFromLiveFix(
         lat,
         lng,
       }))
-      const onStoredPath = stored.length > 1 && (nearStored || result.insideRoute?.outside === false)
+      const onStoredPath = Boolean(snapped)
       const ped = onStoredPath ? null : await fetchPedestrianRoute(fromLit, toLitDest).catch(() => null)
       const networkPath =
         ped?.path && ped.path.length > 1 && !isLongCrowFliesPath(ped.path)
@@ -119,8 +124,8 @@ export async function rerouteFromLiveFix(
               : priorDrive.length > 1
                 ? priorDrive
                 : [fromLit, toLitDest]
-      const path = onStoredPath
-        ? remainingInsidePath(fromLit, stored)
+      const path = snapped
+        ? snapped
         : stored.length > 1
           ? [...networkPath.slice(0, -1), ...stored]
           : networkPath

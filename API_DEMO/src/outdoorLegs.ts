@@ -61,22 +61,74 @@ export function insideRouteLatLngs(result: NavigateResult): LatLngLit[] {
     .map((stop) => lit(stop.latitude, stop.longitude))
 }
 
-/** From the traveler, keep the stored points ahead. Far from every point, return the full path. */
-export function remainingInsidePath(from: LatLngLit, path: LatLngLit[], nearM = 55): LatLngLit[] {
-  if (path.length < 2) return path
-  let best = 0
-  let bestD = Infinity
-  for (let i = 0; i < path.length; i += 1) {
-    const d = metersBetween(from, path[i])
-    if (d < bestD) {
-      bestD = d
-      best = i
+/** How far a driver can step off the saved sidewalk and still snap onto it. */
+export const SIDEWALK_SNAP_M = 150
+
+function toLocalMeters(origin: LatLngLit, point: LatLngLit) {
+  const cos = Math.cos((origin.lat * Math.PI) / 180) || 1
+  return {
+    x: (point.lng - origin.lng) * cos * 111320,
+    y: (point.lat - origin.lat) * 111320,
+  }
+}
+
+function fromLocalMeters(origin: LatLngLit, x: number, y: number): LatLngLit {
+  const cos = Math.cos((origin.lat * Math.PI) / 180) || 1
+  return {
+    lat: origin.lat + y / 111320,
+    lng: origin.lng + x / (cos * 111320),
+  }
+}
+
+/**
+ * Closest point on the saved sidewalk, including the span between two locks.
+ * `segmentIndex` is the vertex the snap leaves behind.
+ */
+export function nearestSidewalkPoint(from: LatLngLit, path: LatLngLit[]) {
+  if (path.length < 2) return null
+  let best: { point: LatLngLit; distanceM: number; segmentIndex: number } | null = null
+  for (let i = 0; i < path.length - 1; i += 1) {
+    const a = toLocalMeters(from, path[i])
+    const b = toLocalMeters(from, path[i + 1])
+    const abx = b.x - a.x
+    const aby = b.y - a.y
+    const ab2 = abx * abx + aby * aby
+    const t = ab2 < 0.25 ? 0 : Math.min(1, Math.max(0, (-a.x * abx + -a.y * aby) / ab2))
+    const x = a.x + abx * t
+    const y = a.y + aby * t
+    const distanceM = Math.hypot(x, y)
+    if (!best || distanceM < best.distanceM) {
+      best = { point: fromLocalMeters(from, x, y), distanceM, segmentIndex: i }
     }
   }
-  if (bestD > nearM) return path
-  const rest = path.slice(best)
-  if (rest.length < 2) return path.slice(Math.max(0, path.length - 2))
-  return [from, ...rest]
+  return best
+}
+
+/**
+ * Walk just started beside the car: a short join onto the nearest sidewalk point,
+ * then the saved points ahead. Null when the sidewalk is still far away.
+ */
+export function snapWalkOntoSidewalk(
+  from: LatLngLit,
+  path: LatLngLit[],
+  maxM = SIDEWALK_SNAP_M,
+): LatLngLit[] | null {
+  const snap = nearestSidewalkPoint(from, path)
+  if (!snap || snap.distanceM > maxM) return null
+  const out: LatLngLit[] = [from]
+  const push = (point: LatLngLit) => {
+    if (metersBetween(out[out.length - 1], point) > 1.2) out.push(point)
+  }
+  push(snap.point)
+  for (const point of path.slice(snap.segmentIndex + 1)) push(point)
+  return out.length > 1 ? out : null
+}
+
+/** From the traveler, keep the stored points ahead. Far from every point, return the full path. */
+export function remainingInsidePath(from: LatLngLit, path: LatLngLit[], nearM = 55): LatLngLit[] {
+  const snapped = snapWalkOntoSidewalk(from, path, nearM)
+  if (snapped) return snapped
+  return path.length >= 2 ? path : [from, ...path]
 }
 
 function isRealParkingStop(result: NavigateResult, origin: LatLngLit): LatLngLit | null {

@@ -1,4 +1,5 @@
 import { stitchOutdoorWithIndoor, type JourneyStep, type NavigateResult } from './api'
+import { snapWalkOntoSidewalk } from './outdoorLegs'
 
 type LatLng = { latitude: number; longitude: number }
 
@@ -681,41 +682,48 @@ export async function withLiveDrive(
     let walkSteps: JourneyStep[] = []
     let walkGeom: [number, number][] = [[origin.longitude, origin.latitude]]
     let walkDistance = Math.round(toEntrance)
-    if (storedStops.length > 1 && (nearStored || result.insideRoute?.outside === false)) {
-      let start = 0
-      let best = Infinity
-      storedStops.forEach((stop, index) => {
-        const d = meters(origin, { latitude: stop.latitude, longitude: stop.longitude })
-        if (d < best) {
-          best = d
-          start = index
-        }
-      })
-      const rest = storedStops.slice(start)
-      const chain = rest.length > 1 ? rest : storedStops.slice(-2)
-      walkGeom = chain.map((stop) => [stop.longitude, stop.latitude] as [number, number])
+    const snappedWalk =
+      storedStops.length > 1
+        ? snapWalkOntoSidewalk(
+            { lat: origin.latitude, lng: origin.longitude },
+            storedStops.map((stop) => ({ lat: stop.latitude, lng: stop.longitude })),
+          )
+        : null
+    if (snappedWalk) {
+      walkGeom = snappedWalk.map((point) => [point.lng, point.lat] as [number, number])
       walkDistance = 0
-      for (let i = 1; i < chain.length; i += 1) {
+      for (let i = 1; i < snappedWalk.length; i += 1) {
         walkDistance += meters(
-          { latitude: chain[i - 1].latitude, longitude: chain[i - 1].longitude },
-          { latitude: chain[i].latitude, longitude: chain[i].longitude },
+          { latitude: snappedWalk[i - 1].lat, longitude: snappedWalk[i - 1].lng },
+          { latitude: snappedWalk[i].lat, longitude: snappedWalk[i].lng },
         )
       }
       walkDistance = Math.round(walkDistance)
-      walkSteps = chain.map((stop, index) => ({
-        id: `stored-${index}`,
-        phase: 'walk' as const,
-        index,
-        instruction: index === chain.length - 1 ? `Arrive at ${stop.name}` : `Continue to ${stop.name}`,
-        latitude: stop.latitude,
-        longitude: stop.longitude,
-        distanceM: index === 0 ? 0 : Math.round(meters(
-          { latitude: chain[index - 1].latitude, longitude: chain[index - 1].longitude },
-          { latitude: stop.latitude, longitude: stop.longitude },
-        )),
-        durationSec: 0,
-        geometry: walkGeom.slice(0, index + 1),
-      }))
+      const end = snappedWalk[snappedWalk.length - 1]
+      walkSteps = [
+        {
+          id: 'stored-join',
+          phase: 'walk' as const,
+          index: 0,
+          instruction: 'Join the nearest sidewalk',
+          latitude: origin.latitude,
+          longitude: origin.longitude,
+          distanceM: 0,
+          durationSec: 0,
+          geometry: walkGeom.slice(0, 2),
+        },
+        {
+          id: 'stored-arrive',
+          phase: 'walk' as const,
+          index: 1,
+          instruction: 'Follow the sidewalk to the destination',
+          latitude: end.lat,
+          longitude: end.lng,
+          distanceM: walkDistance,
+          durationSec: Math.round(walkDistance / 1.25),
+          geometry: walkGeom,
+        },
+      ]
     } else if (toEntrance <= AT_ENTRANCE_M) {
       walkSteps = [
         {
@@ -811,8 +819,9 @@ export async function withLiveDrive(
         },
       },
       walk: {
-        provider:
-          walkGeom.length > 2
+        provider: snappedWalk
+          ? 'stored-inside-route'
+          : walkGeom.length > 2
             ? 'OSRM street network (on-site walk)'
             : 'on-site walk',
         distanceM: walkDistance,
