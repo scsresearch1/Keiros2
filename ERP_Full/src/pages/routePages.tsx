@@ -1,17 +1,21 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import type { PageId } from '../app/nav'
-import type { MapLocation, RouteStatus } from '../data/erpData'
+import type { InsideRouteScope, Route, RouteStatus } from '../data/erpData'
 import { useErpData } from '../data/ErpDataProvider'
 import { BuildingBlueprint3D } from '../maps/BuildingBlueprint3D'
 import {
-  buildRouteName,
+  locationsForScope,
+  parsePastedRoutes,
+  pathMeters,
+  resolveNodeNames,
+} from '../maps/insideRoutes'
+import {
   computeRouteStats,
+  estimateWalkMinutes,
   hydrateRoutes,
-  locationsForProperty,
   nextRouteId,
-  propertyLabelForLocation,
+  pathDistanceMeters,
   routeStatuses,
-  type ManagedRoute,
 } from '../maps/routeEngine'
 import { RoutePreviewMap } from '../maps/RoutePreviewMap'
 import {
@@ -20,15 +24,16 @@ import {
   DataTable,
   EmptyHint,
   Field,
-  FormGrid,
   KpiRow,
   PageHeader,
   Panel,
   SplitView,
   Toolbar,
 } from '../ui/primitives'
+import { ComplexSearch, type ComplexOption } from './ComplexSearch'
 import './pages.css'
 import './routePages.css'
+import './WayfindingPage.css'
 
 type PageProps = { onNavigate?: (page: PageId) => void }
 
@@ -45,254 +50,303 @@ function Status({ value }: { value: string }) {
   return <Badge tone={tone(value)}>{value}</Badge>
 }
 
-function locLabel(locations: MapLocation[], id: string) {
-  const loc = locations.find((l) => l.id === id)
-  if (!loc) return id
-  return `${loc.name} · ${loc.buildingName} · ${loc.floorLabel}`
-}
-
 export function RoutesPage({ onNavigate }: PageProps) {
   const { data, upsert, remove, logAudit } = useErpData()
-  const { locations } = data
-  const propertyOptions = useMemo(
-    () => [
-      ...data.complexes.map((c) => c.name),
-      ...Array.from(new Set(locations.filter((l) => !l.complexId).map((l) => l.buildingName))),
-    ],
-    [data.complexes, locations],
-  )
-  const list = useMemo(() => hydrateRoutes(data.routes, locations), [data.routes, locations])
-  const [status, setStatus] = useState('All')
+  const { locations, complexes, buildings } = data
+  const [scope, setScope] = useState<InsideRouteScope>('complex')
+  const [ownerId, setOwnerId] = useState('')
+  const [paste, setPaste] = useState('')
   const [query, setQuery] = useState('')
+  const [status, setStatus] = useState('All')
   const [selected, setSelected] = useState<string | null>(null)
-  const [editing, setEditing] = useState(false)
-  const [creating, setCreating] = useState(false)
   const [notice, setNotice] = useState('')
-  const [form, setForm] = useState({
-    name: '',
-    propertyName: '',
-    fromLocationId: '',
-    toLocationId: '',
-    status: 'Draft' as RouteStatus,
-  })
 
-  const locOptionLabel = (id: string) => locLabel(locations, id)
+  const complexOptions = useMemo<ComplexOption[]>(() => {
+    return complexes
+      .map((complex) => {
+        const buildingCount = buildings.filter((building) => building.complexId === complex.id).length
+        const locationCount = locations.filter(
+          (loc) =>
+            loc.complexId === complex.id ||
+            buildings.some((building) => building.id === loc.buildingId && building.complexId === complex.id),
+        ).length
+        return {
+          id: complex.id,
+          label: complex.name,
+          hint: [`${buildingCount} buildings`, `${locationCount} locations`, complex.city].filter(Boolean).join(' · '),
+          searchText: `${complex.name} ${complex.city ?? ''} ${complex.address ?? ''}`,
+        }
+      })
+      .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }))
+  }, [complexes, buildings, locations])
 
-  const shown = list.filter(
-    (route) =>
-      (status === 'All' || route.status === status) &&
-      `${route.name} ${route.propertyName}`.toLowerCase().includes(query.toLowerCase()),
+  const apartmentOptions = useMemo<ComplexOption[]>(() => {
+    return buildings
+      .map((building) => {
+        const complex = complexes.find((item) => item.id === building.complexId)
+        return {
+          id: building.id,
+          label: building.name,
+          hint: [complex?.name || 'Independent', `${building.floors} floors`, complex?.city || building.city]
+            .filter(Boolean)
+            .join(' · '),
+          searchText: `${building.name} ${complex?.name ?? ''} ${complex?.city ?? ''} ${building.city ?? ''} ${complex?.address ?? ''}`,
+        }
+      })
+      .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }))
+  }, [buildings, complexes])
+
+  const pool = useMemo(
+    () => locationsForScope(scope, ownerId, locations, buildings),
+    [scope, ownerId, locations, buildings],
+  )
+  const parsed = useMemo(() => parsePastedRoutes(paste), [paste])
+  const preview = useMemo(
+    () =>
+      parsed.map((row) => {
+        const resolved = resolveNodeNames(row.nodes, pool)
+        return {
+          ...row,
+          missing: resolved.missing,
+          meters: resolved.missing.length ? 0 : pathMeters(resolved.stops),
+        }
+      }),
+    [parsed, pool],
   )
 
-  const active = list.filter((route) => route.status === 'Active')
-  const avgDuration =
-    active.length === 0
-      ? 0
-      : active.reduce((sum, route) => sum + route.avgDurationMin, 0) / active.length
-
-  const current =
-    (selected ? list.find((route) => route.id === selected) : null) ?? list[0] ?? null
-  const currentStats = useMemo(() => {
-    if (!current?.fromLocationId || !current?.toLocationId) return null
-    const from = locations.find((l) => l.id === current.fromLocationId)
-    const to = locations.find((l) => l.id === current.toLocationId)
-    if (!from || !to) return null
-    return computeRouteStats(from, to, locations, false)
+  const stored = useMemo(
+    () => data.routes.filter((route) => (route.nodeNames?.length ?? 0) >= 2),
+    [data.routes],
+  )
+  const shown = stored.filter((route) => {
+    const hay = `${route.propertyName} ${route.name} ${route.destinationName ?? ''} ${(route.nodeNames ?? []).join(' ')}`
+    return (
+      (status === 'All' || route.status === status) && hay.toLowerCase().includes(query.trim().toLowerCase())
+    )
+  })
+  const current = (selected ? stored.find((route) => route.id === selected) : null) ?? null
+  const currentResolved = useMemo(() => {
+    if (!current?.nodeNames?.length) return null
+    return resolveNodeNames(current.nodeNames, locations, current.complexId || null)
   }, [current, locations])
-
-  const propertyLocs = locationsForProperty(form.propertyName, locations)
 
   function flash(msg: string) {
     setNotice(msg)
-    window.setTimeout(() => setNotice(''), 2400)
+    window.setTimeout(() => setNotice(''), 3200)
   }
 
-  async function persist(op: Promise<unknown>, okMsg: string) {
+  function ownerMeta() {
+    if (scope === 'complex') {
+      const complex = complexes.find((item) => item.id === ownerId)
+      return complex
+        ? { propertyId: complex.id, propertyName: complex.name, complexId: complex.id, buildingId: null as string | null }
+        : null
+    }
+    const building = buildings.find((item) => item.id === ownerId)
+    if (!building) return null
+    const complex = complexes.find((item) => item.id === building.complexId)
+    return {
+      propertyId: building.complexId || building.id,
+      propertyName: complex ? `${building.name} · ${complex.name}` : building.name,
+      complexId: building.complexId || '',
+      buildingId: building.id,
+    }
+  }
+
+  async function savePaste(event: FormEvent) {
+    event.preventDefault()
+    const meta = ownerMeta()
+    if (!meta) {
+      flash(scope === 'complex' ? 'Select a complex.' : 'Select an apartment.')
+      return
+    }
+    if (!preview.length) {
+      flash('Paste at least one path. Each line needs a destination and the points in order.')
+      return
+    }
+    const existing = data.routes.filter((route) => (route.nodeNames?.length ?? 0) >= 2)
+    const used: Route[] = [...data.routes]
+    let drafts = 0
+    const writes: Route[] = preview.map((row) => {
+      const prior = existing.find(
+        (route) =>
+          route.scope === scope &&
+          (route.destinationName || route.name).toUpperCase() === row.destination &&
+          (scope === 'complex' ? route.complexId === meta.complexId && !route.buildingId : route.buildingId === meta.buildingId),
+      )
+      const resolved = resolveNodeNames(row.nodes, pool)
+      const ready = resolved.missing.length === 0 && resolved.stops.length >= 2
+      if (!ready) drafts += 1
+      const from = resolved.stops[0]
+      const to = resolved.stops[resolved.stops.length - 1]
+      const next: Route = {
+        id: prior?.id || nextRouteId(used),
+        propertyId: meta.propertyId,
+        propertyName: meta.propertyName,
+        name: row.destination,
+        waypoints: row.nodes.length,
+        status: ready ? 'Active' : 'Draft',
+        avgDurationMin: ready ? estimateWalkMinutes(pathMeters(resolved.stops), 0, false) : 0,
+        fromLocationId: from?.id || '',
+        toLocationId: to?.id || '',
+        scope,
+        complexId: meta.complexId,
+        buildingId: meta.buildingId,
+        destinationName: row.destination,
+        nodeNames: row.nodes,
+        missingNames: resolved.missing,
+      }
+      if (!prior) used.push(next)
+      return next
+    })
     try {
-      await op
-      flash(okMsg)
+      await Promise.all(writes.map((route) => upsert('routes', route)))
+      await logAudit({
+        actorUserId: null,
+        actor: 'ERP User',
+        action: 'Inside routes stored',
+        target: `${meta.propertyName} · ${writes.length}`,
+      })
+      setSelected(writes[0]?.id ?? null)
+      flash(
+        drafts
+          ? `Stored ${writes.length} routes. ${drafts} saved as draft until every point exists in Firebase.`
+          : `Stored ${writes.length} routes. Active paths are used inside this ${scope === 'complex' ? 'complex' : 'apartment'}.`,
+      )
     } catch {
       flash('Saved locally — Firestore sync failed.')
     }
   }
 
-  function openCreate() {
-    setForm({
-      name: 'New route',
-      propertyName: '',
-      fromLocationId: '',
-      toLocationId: '',
-      status: 'Draft',
-    })
-    setCreating(true)
-    setEditing(false)
-  }
-
-  function openEdit() {
+  async function setRouteStatus(next: RouteStatus) {
     if (!current) return
-    setForm({
-      name: current.name,
-      propertyName: current.propertyName,
-      fromLocationId: current.fromLocationId,
-      toLocationId: current.toLocationId,
-      status: current.status,
-    })
-    setEditing(true)
-    setCreating(false)
-  }
-
-  function saveForm(event: FormEvent) {
-    event.preventDefault()
-    const from = locations.find((l) => l.id === form.fromLocationId)
-    const to = locations.find((l) => l.id === form.toLocationId)
-    if (!from || !to) {
-      flash('Pick valid from and to locations.')
+    if (next === 'Active' && (currentResolved?.missing.length ?? 0) > 0) {
+      flash('Add the missing points in Firebase before activating this path.')
       return
     }
-    if (from.id === to.id) {
-      flash('From and to must differ.')
-      return
-    }
-    const stats = computeRouteStats(from, to, locations, false)
-    const propertyName = propertyLabelForLocation(from)
-    const name = form.name.trim() || buildRouteName(from, to)
-
-    if (creating) {
-      const id = nextRouteId(list)
-      const next: ManagedRoute = {
-        id,
-        propertyId: from.propertyId,
-        propertyName,
-        name,
-        status: form.status,
-        fromLocationId: from.id,
-        toLocationId: to.id,
-        waypoints: stats.waypoints,
-        avgDurationMin: form.status === 'Draft' ? 0 : stats.durationMin,
-      }
-      setSelected(id)
-      setCreating(false)
-      void persist(
-        upsert('routes', next).then(() =>
-          logAudit({ actorUserId: null, actor: 'ERP User', action: 'Route created', target: name }),
-        ),
-        'Route created.',
-      )
-      return
-    }
-
-    if (editing && current) {
-      const next: ManagedRoute = {
-        ...current,
-        name,
-        propertyId: from.propertyId,
-        propertyName,
-        status: form.status,
-        fromLocationId: from.id,
-        toLocationId: to.id,
-        waypoints: stats.waypoints,
-        avgDurationMin: form.status === 'Draft' ? 0 : stats.durationMin,
-      }
-      setEditing(false)
-      void persist(
-        upsert('routes', next).then(() =>
-          logAudit({ actorUserId: null, actor: 'ERP User', action: 'Route updated', target: name }),
-        ),
-        'Route updated.',
-      )
+    const updated: Route = { ...current, status: next, missingNames: currentResolved?.missing ?? current.missingNames }
+    try {
+      await upsert('routes', updated)
+      await logAudit({ actorUserId: null, actor: 'ERP User', action: `Route marked ${next}`, target: current.name })
+      flash(`Marked ${next}.`)
+    } catch {
+      flash('Saved locally — Firestore sync failed.')
     }
   }
 
-  function recomputeAll() {
-    const updates = list.flatMap((route) => {
-      const from = locations.find((l) => l.id === route.fromLocationId)
-      const to = locations.find((l) => l.id === route.toLocationId)
-      if (!from || !to) return []
-      const stats = computeRouteStats(from, to, locations, false)
-      return [
-        {
-          ...route,
-          waypoints: stats.waypoints,
-          avgDurationMin: route.status === 'Draft' ? route.avgDurationMin : stats.durationMin,
-        },
-      ]
-    })
-    void persist(
-      Promise.all(updates.map((route) => upsert('routes', route))),
-      'All routes recomputed from coordinates.',
-    )
-  }
-
-  function setRouteStatus(next: RouteStatus) {
-    if (!current) return
-    const from = locations.find((l) => l.id === current.fromLocationId)
-    const to = locations.find((l) => l.id === current.toLocationId)
-    const stats = from && to ? computeRouteStats(from, to, locations, false) : null
-    const updated: ManagedRoute = {
-      ...current,
-      status: next,
-      avgDurationMin: next === 'Draft' ? 0 : stats?.durationMin ?? current.avgDurationMin,
-      waypoints: stats?.waypoints ?? current.waypoints,
-    }
-    void persist(
-      upsert('routes', updated).then(() =>
-        logAudit({
-          actorUserId: null,
-          actor: 'ERP User',
-          action: `Route marked ${next}`,
-          target: current.name,
-        }),
-      ),
-      `Marked ${next}.`,
-    )
-  }
-
-  function removeRoute() {
+  async function removeRoute() {
     if (!current) return
     const removed = current
     setSelected(null)
-    setEditing(false)
-    void persist(
-      remove('routes', removed.id).then(() =>
-        logAudit({
-          actorUserId: null,
-          actor: 'ERP User',
-          action: 'Route deleted',
-          target: removed.name,
-        }),
-      ),
-      'Route deleted.',
-    )
+    try {
+      await remove('routes', removed.id)
+      await logAudit({ actorUserId: null, actor: 'ERP User', action: 'Route deleted', target: removed.name })
+      flash('Route deleted.')
+    } catch {
+      flash('Removed locally — Firestore sync failed.')
+    }
   }
+
+  const activeCount = stored.filter((route) => route.status === 'Active').length
 
   return (
     <>
       <PageHeader
         title="Route Management"
-        subtitle="Named paths built from unit coordinates."
-        actions={
-          <button type="button" className="k-btn k-btn--primary" onClick={openCreate}>
-            Create route
-          </button>
-        }
+        subtitle="Paste the path used inside a complex or an apartment. The approach from outside still uses Google and OpenStreetMap."
       />
-      <aside className="k-help-note" aria-label="Route management help">
-        <strong>Dynamic routes</strong>
+      <aside className="k-help-note" aria-label="Inside route help">
+        <strong>Inside paths</strong>
         <div>
-          Pick From / To locations. Waypoints and duration recompute from lat / lng / elevation.
-          Preview opens the live step map for the selected route.
+          One line per destination. Example: D129 S01 → S02 → S03 → S15 → S16 → D129. Points that are
+          not in Firebase yet are kept and the route stays a draft until they exist.
         </div>
       </aside>
+      {notice ? <p className="k-inline-notice">{notice}</p> : null}
+
+      <div className="k-route-picker">
+      <Toolbar>
+        <div className="k-segment" role="group" aria-label="Route scope">
+          <button
+            type="button"
+            className={scope === 'complex' ? 'is-active' : ''}
+            onClick={() => {
+              setScope('complex')
+              setOwnerId('')
+            }}
+          >
+            Complex
+          </button>
+          <button
+            type="button"
+            className={scope === 'apartment' ? 'is-active' : ''}
+            onClick={() => {
+              setScope('apartment')
+              setOwnerId('')
+            }}
+          >
+            Apartment
+          </button>
+        </div>
+        {scope === 'complex' ? (
+          <ComplexSearch value={ownerId} options={complexOptions} onChange={setOwnerId} />
+        ) : (
+          <ComplexSearch
+            label="Apartment"
+            placeholder="Search apartment…"
+            emptyText="No apartments match"
+            value={ownerId}
+            options={apartmentOptions}
+            onChange={setOwnerId}
+          />
+        )}
+      </Toolbar>
+      </div>
+      <Panel title="Store a path">
+        <form onSubmit={savePaste}>
+          <Field label="Route details">
+            <textarea
+              className="k-route-paste"
+              rows={8}
+              value={paste}
+              placeholder={'D129    S01 → S02 → S03 → S08 → S09 → S15 → S16 → S19 → S20 → D129\nD229    S01 → S02 → S08 → S09 → S15 → S16 → S17 → S18 → S118 → S218 → D229'}
+              onChange={(event) => setPaste(event.target.value)}
+            />
+          </Field>
+          {preview.length ? (
+            <ul className="k-route-parsed">
+              {preview.map((row) => (
+                <li key={row.destination}>
+                  <strong>{row.destination}</strong>
+                  <span>{row.nodes.join(' → ')}</span>
+                  <small>
+                    {row.missing.length
+                      ? `Missing in Firebase: ${row.missing.join(', ')}`
+                      : `${row.nodes.length} points · ${row.meters} m`}
+                  </small>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <ActionBar>
+            <button type="submit" className="k-btn k-btn--primary" disabled={!ownerId || !preview.length}>
+              Store routes
+            </button>
+            <button type="button" className="k-btn k-btn--ghost" onClick={() => setPaste('')} disabled={!paste}>
+              Clear
+            </button>
+          </ActionBar>
+        </form>
+      </Panel>
+
       <KpiRow
         items={[
-          { label: 'Routes', value: list.length },
-          { label: 'Active', value: active.length, tone: 'ok' },
-          { label: 'Draft', value: list.filter((r) => r.status === 'Draft').length, tone: 'warn' },
-          { label: 'Avg duration', value: `${avgDuration.toFixed(1)} min`, tone: 'info' },
-          { label: 'Waypoints', value: list.reduce((sum, r) => sum + r.waypoints, 0) },
+          { label: 'Stored routes', value: stored.length },
+          { label: 'Active', value: activeCount, tone: 'ok' },
+          { label: 'Draft', value: stored.filter((route) => route.status === 'Draft').length, tone: 'warn' },
+          { label: 'Points', value: stored.reduce((sum, route) => sum + (route.nodeNames?.length ?? 0), 0) },
         ]}
       />
-      {notice ? <p className="k-inline-notice">{notice}</p> : null}
       <Toolbar>
         <input
           className="k-search"
@@ -308,144 +362,20 @@ export function RoutesPage({ onNavigate }: PageProps) {
             ))}
           </select>
         </label>
-        <button type="button" className="k-btn k-btn--ghost" onClick={recomputeAll}>
-          Validate all
-        </button>
       </Toolbar>
-
-      {(creating || editing) && (
-        <Panel title={creating ? 'Create route' : 'Edit route'}>
-          <form onSubmit={saveForm}>
-            <FormGrid>
-              <Field label="Property">
-                <select
-                  required
-                  value={form.propertyName}
-                  onChange={(event) => {
-                    const propertyName = event.target.value
-                    setForm({
-                      propertyName,
-                      fromLocationId: '',
-                      toLocationId: '',
-                      name: form.name === 'New route' || !form.name ? 'New route' : form.name,
-                      status: form.status,
-                    })
-                  }}
-                >
-                  <option value="">Select</option>
-                  {propertyOptions.map((name) => (
-                    <option key={name}>{name}</option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Route name">
-                <input
-                  value={form.name}
-                  onChange={(event) => setForm((f) => ({ ...f, name: event.target.value }))}
-                  required
-                />
-              </Field>
-              <Field label="From">
-                <select
-                  required
-                  value={form.fromLocationId}
-                  onChange={(event) => {
-                    const fromLocationId = event.target.value
-                    const from = locations.find((l) => l.id === fromLocationId)
-                    const to = locations.find((l) => l.id === form.toLocationId)
-                    setForm((f) => ({
-                      ...f,
-                      fromLocationId,
-                      name: from && to ? buildRouteName(from, to) : f.name,
-                    }))
-                  }}
-                >
-                  <option value="">Select</option>
-                  {propertyLocs.map((loc) => (
-                    <option key={loc.id} value={loc.id}>
-                      {locOptionLabel(loc.id)}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="To">
-                <select
-                  required
-                  value={form.toLocationId}
-                  onChange={(event) => {
-                    const toLocationId = event.target.value
-                    const from = locations.find((l) => l.id === form.fromLocationId)
-                    const to = locations.find((l) => l.id === toLocationId)
-                    setForm((f) => ({
-                      ...f,
-                      toLocationId,
-                      name: from && to ? buildRouteName(from, to) : f.name,
-                    }))
-                  }}
-                >
-                  <option value="">Select</option>
-                  {propertyLocs.map((loc) => (
-                    <option key={loc.id} value={loc.id}>
-                      {locOptionLabel(loc.id)}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Status">
-                <select
-                  value={form.status}
-                  onChange={(event) => setForm((f) => ({ ...f, status: event.target.value as RouteStatus }))}
-                >
-                  {routeStatuses.map((option) => (
-                    <option key={option}>{option}</option>
-                  ))}
-                </select>
-              </Field>
-            </FormGrid>
-            {form.fromLocationId && form.toLocationId ? (
-              <p className="k-muted">
-                {(() => {
-                  const from = locations.find((l) => l.id === form.fromLocationId)
-                  const to = locations.find((l) => l.id === form.toLocationId)
-                  if (!from || !to) return 'Select endpoints.'
-                  const stats = computeRouteStats(from, to, locations, false)
-                  return `Computed: ${stats.waypoints} waypoints · ${stats.distanceM} m · ~${stats.durationMin} min`
-                })()}
-              </p>
-            ) : null}
-            <ActionBar>
-              <button type="submit" className="k-btn k-btn--primary">
-                Save
-              </button>
-              <button
-                type="button"
-                className="k-btn k-btn--ghost"
-                onClick={() => {
-                  setCreating(false)
-                  setEditing(false)
-                }}
-              >
-                Cancel
-              </button>
-            </ActionBar>
-          </form>
-        </Panel>
-      )}
-
       <SplitView
         left={
-          <Panel title="Route registry">
+          <Panel title="Stored inside routes">
             {shown.length === 0 ? (
-              <EmptyHint text="No routes match." />
+              <EmptyHint text="No stored inside routes yet. Paste a path above." />
             ) : (
               <DataTable
-                columns={['Property', 'Route', 'Nodes', 'State', 'Duration', '']}
+                columns={['Place', 'Destination', 'Points', 'State', '']}
                 rows={shown.map((route) => [
                   route.propertyName,
-                  route.name,
-                  route.waypoints,
+                  route.destinationName || route.name,
+                  route.nodeNames?.length ?? route.waypoints,
                   <Status key={route.id} value={route.status} />,
-                  route.avgDurationMin ? `${route.avgDurationMin} min` : '—',
                   <button
                     key={`o-${route.id}`}
                     type="button"
@@ -462,60 +392,32 @@ export function RoutesPage({ onNavigate }: PageProps) {
         right={
           <Panel title="Selected route">
             {!current ? (
-              <EmptyHint text="Select a route." />
+              <EmptyHint text="Select a stored route." />
             ) : (
               <div className="k-detail-list">
                 <div>
-                  <span>Name</span>
-                  <strong>{current.name}</strong>
-                </div>
-                <div>
-                  <span>Property</span>
+                  <span>Place</span>
                   <strong>{current.propertyName}</strong>
                 </div>
                 <div>
-                  <span>From</span>
-                  <strong>{locOptionLabel(current.fromLocationId)}</strong>
+                  <span>Scope</span>
+                  <strong>{current.scope === 'apartment' ? 'Apartment' : 'Complex'}</strong>
                 </div>
                 <div>
-                  <span>To</span>
-                  <strong>{locOptionLabel(current.toLocationId)}</strong>
-                </div>
-                <div>
-                  <span>Waypoints</span>
-                  <strong>{currentStats?.waypoints ?? current.waypoints}</strong>
-                </div>
-                <div>
-                  <span>Distance</span>
-                  <strong>{currentStats ? `${currentStats.distanceM} m` : '—'}</strong>
-                </div>
-                <div>
-                  <span>Duration</span>
-                  <strong>
-                    {current.avgDurationMin
-                      ? `${current.avgDurationMin} min`
-                      : currentStats
-                        ? `~${currentStats.durationMin} min`
-                        : '—'}
-                  </strong>
+                  <span>Destination</span>
+                  <strong>{current.destinationName || current.name}</strong>
                 </div>
                 <div>
                   <span>Status</span>
                   <Status value={current.status} />
                 </div>
-                {currentStats ? (
-                  <ol className="k-route-mini-steps">
-                    {currentStats.stops.map((stop, index) => (
-                      <li key={`${stop.id}-${index}`}>
-                        {index + 1}. {stop.name}
-                        <small>
-                          {stop.buildingName} · {stop.floorLabel}
-                        </small>
-                      </li>
-                    ))}
-                  </ol>
+                <p className="k-route-chain">{(current.nodeNames ?? []).join(' → ')}</p>
+                {currentResolved?.missing.length ? (
+                  <p className="k-route-missing">Missing in Firebase: {currentResolved.missing.join(', ')}</p>
                 ) : (
-                  <p className="k-muted">Endpoints not resolved for this route.</p>
+                  <p className="k-muted">
+                    {currentResolved ? `${currentResolved.stops.length} points on the map · ${pathMeters(currentResolved.stops)} m` : '—'}
+                  </p>
                 )}
                 <ActionBar>
                   <button
@@ -525,23 +427,19 @@ export function RoutesPage({ onNavigate }: PageProps) {
                       sessionStorage.setItem('keiros.previewRouteId', current.id)
                       onNavigate?.('route-preview')
                     }}
-                    disabled={!current.fromLocationId}
                   >
                     Preview
                   </button>
-                  <button type="button" className="k-btn k-btn--ghost" onClick={openEdit}>
-                    Edit
-                  </button>
                   {current.status !== 'Active' ? (
-                    <button type="button" className="k-btn k-btn--ghost" onClick={() => setRouteStatus('Active')}>
+                    <button type="button" className="k-btn k-btn--ghost" onClick={() => void setRouteStatus('Active')}>
                       Activate
                     </button>
                   ) : (
-                    <button type="button" className="k-btn k-btn--ghost" onClick={() => setRouteStatus('Disabled')}>
+                    <button type="button" className="k-btn k-btn--ghost" onClick={() => void setRouteStatus('Disabled')}>
                       Disable
                     </button>
                   )}
-                  <button type="button" className="k-link-btn k-link-btn--danger" onClick={removeRoute}>
+                  <button type="button" className="k-link-btn k-link-btn--danger" onClick={() => void removeRoute()}>
                     Delete
                   </button>
                 </ActionBar>
@@ -557,21 +455,42 @@ export function RoutesPage({ onNavigate }: PageProps) {
 export function RoutePreviewPage({ onNavigate }: PageProps) {
   const { data } = useErpData()
   const { buildings, floors, locations } = data
-  const hydrated = useMemo(() => hydrateRoutes(data.routes, locations), [data.routes, locations])
+  const hydrated = useMemo(
+    () => hydrateRoutes(data.routes, locations).filter((route) => (route.nodeNames?.length ?? 0) >= 2),
+    [data.routes, locations],
+  )
   const [routeId, setRouteId] = useState(() => sessionStorage.getItem('keiros.previewRouteId') ?? '')
   const [accessible, setAccessible] = useState(false)
   const [step, setStep] = useState(0)
   const [tick, setTick] = useState(0)
-  const [viewMode, setViewMode] = useState<'2D' | '3D'>('3D')
+  const [viewMode, setViewMode] = useState<'2D' | '3D'>('2D')
 
   const route = hydrated.find((item) => item.id === routeId) ?? hydrated[0]
 
+  useEffect(() => {
+    if (route?.nodeNames?.length) setViewMode('2D')
+  }, [route?.id, route?.nodeNames?.length])
+
   const stats = useMemo(() => {
+    if (route?.nodeNames?.length) {
+      const resolved = resolveNodeNames(route.nodeNames, locations, route.complexId || null)
+      const distanceM = pathDistanceMeters(resolved.stops)
+      const floors = new Set(resolved.stops.map((stop) => stop.floorId)).size
+      return {
+        stops: resolved.stops,
+        waypoints: route.nodeNames.length,
+        distanceM: Math.round(distanceM),
+        floors,
+        floorChanges: Math.max(0, floors - 1),
+        durationMin: estimateWalkMinutes(distanceM, Math.max(0, floors - 1), false),
+        missing: resolved.missing,
+      }
+    }
     if (!route?.fromLocationId || !route?.toLocationId) return null
     const from = locations.find((l) => l.id === route.fromLocationId)
     const to = locations.find((l) => l.id === route.toLocationId)
     if (!from || !to) return null
-    return computeRouteStats(from, to, locations, accessible)
+    return { ...computeRouteStats(from, to, locations, accessible), missing: [] as string[] }
     // tick forces recompute button
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route, accessible, tick, locations])
@@ -648,10 +567,9 @@ export function RoutePreviewPage({ onNavigate }: PageProps) {
         }
       />
       <aside className="k-help-note" aria-label="Route preview help">
-        <strong>3D route preview</strong>
+        <strong>Stored path</strong>
         <div>
-          Default view is the building blueprint with the yellow path through floors. Drag to orbit,
-          scroll to zoom. Switch to 2D for the OSM overlay. Accessible mode prefers elevators.
+          The map walks the points you pasted, in that order. Switch to 3D for the building blueprint.
         </div>
       </aside>
       <Toolbar>
@@ -671,17 +589,19 @@ export function RoutePreviewPage({ onNavigate }: PageProps) {
             ))}
           </select>
         </label>
-        <label className="k-toggle">
-          <input
-            type="checkbox"
-            checked={accessible}
-            onChange={(event) => {
-              setAccessible(event.target.checked)
-              setStep(0)
-            }}
-          />
-          Accessible
-        </label>
+        {route.nodeNames?.length ? null : (
+          <label className="k-toggle">
+            <input
+              type="checkbox"
+              checked={accessible}
+              onChange={(event) => {
+                setAccessible(event.target.checked)
+                setStep(0)
+              }}
+            />
+            Accessible
+          </label>
+        )}
         <button
           type="button"
           className="k-btn k-btn--primary"
@@ -748,8 +668,14 @@ export function RoutePreviewPage({ onNavigate }: PageProps) {
               </div>
               <div>
                 <span>Mode</span>
-                <strong>{accessible ? 'Accessible' : 'Standard'}</strong>
+                <strong>{route.nodeNames?.length ? 'Stored path' : accessible ? 'Accessible' : 'Standard'}</strong>
               </div>
+              {stats && 'missing' in stats && stats.missing.length ? (
+                <div>
+                  <span>Missing</span>
+                  <strong>{stats.missing.join(', ')}</strong>
+                </div>
+              ) : null}
             </div>
             {stops.length === 0 ? (
               <EmptyHint text="No steps." />

@@ -85,6 +85,7 @@ export type ApprovalStatus = 'Pending' | 'Approved' | 'Rejected'
 export type CorrectionStatus = 'Open' | 'Assigned' | 'Resolved'
 export type MapVersionStatus = 'Draft' | 'Staging' | 'Live' | 'Archived'
 export type RouteStatus = 'Active' | 'Draft' | 'Disabled'
+export type InsideRouteScope = 'complex' | 'apartment'
 export type CodeStatus = 'Active' | 'Expired' | 'Revoked'
 export type SessionStatus = 'Active' | 'Idle' | 'Ended'
 export type AlertSeverity = 'Info' | 'Warning' | 'Critical'
@@ -269,6 +270,14 @@ export type Route = {
   avgDurationMin: number
   fromLocationId: string
   toLocationId: string
+  /** complex = campus sidewalks. apartment = one building, still using complex points. */
+  scope?: InsideRouteScope
+  complexId?: string
+  buildingId?: string | null
+  destinationName?: string
+  /** Pasted order, e.g. S01, S02, …, D129. Resolved at navigation time. */
+  nodeNames?: string[]
+  missingNames?: string[]
 }
 
 export type PropertyCode = {

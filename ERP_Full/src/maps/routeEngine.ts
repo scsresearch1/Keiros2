@@ -108,6 +108,13 @@ export type { RouteStatus }
 
 export function hydrateRoutes(seed: Route[], all: Location[]): ManagedRoute[] {
   return seed.map((route) => {
+    if (route.nodeNames && route.nodeNames.length >= 2) {
+      return {
+        ...route,
+        fromLocationId: route.fromLocationId ?? '',
+        toLocationId: route.toLocationId ?? '',
+      }
+    }
     const { from, to } = resolveRouteEndpoints(route, all)
     if (!from || !to) {
       return {

@@ -62,6 +62,26 @@ export type JourneyStep = {
   stopType?: string
 }
 
+export type InsideRouteStop = {
+  id: string
+  name: string
+  type?: string
+  floorId?: string
+  floorLabel?: string
+  latitude: number
+  longitude: number
+  elevation?: number
+}
+
+export type InsideRoutePayload = {
+  id: string
+  name: string
+  scope: 'complex' | 'apartment'
+  outside: boolean
+  handoff: { latitude: number; longitude: number; name: string }
+  stops: InsideRouteStop[]
+}
+
 export type NavigateResult = {
   requestId: string
   sessionId: string
@@ -151,6 +171,7 @@ export type NavigateResult = {
     fetchedAt?: string
     error?: string
   }
+  insideRoute?: InsideRoutePayload | null
   journey: {
     totalSteps: number
     driveSteps?: number

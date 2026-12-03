@@ -1,6 +1,6 @@
 import { stitchOutdoorWithIndoor, type JourneyStep, type NavigateResult } from './api'
 import { fetchRoadRouteLive } from './googleRoute'
-import { AT_ENTRANCE_M, metersBetween } from './outdoorLegs'
+import { AT_ENTRANCE_M, insideRouteLatLngs, metersBetween, remainingInsidePath } from './outdoorLegs'
 import {
   fetchOsrmDrivingRoute,
   fetchPedestrianRoute,
@@ -88,11 +88,17 @@ export async function rerouteFromLiveFix(
 
   try {
     if (walking) {
-      const walkTarget = dest
       const fromLit = toLit(fix)
+      const stored = insideRouteLatLngs(result)
+      const nearStored = stored.some((point) => metersBetween(fromLit, point) <= 55)
+      const walkTarget =
+        stored.length > 1 && result.insideRoute?.outside && !nearStored
+          ? {
+              latitude: result.insideRoute.handoff.latitude,
+              longitude: result.insideRoute.handoff.longitude,
+            }
+          : dest
       const toLitDest = toLit(walkTarget)
-      // Prefer real network; if routing fails, keep prior corridor so the line never vanishes.
-      const ped = await fetchPedestrianRoute(fromLit, toLitDest).catch(() => null)
       const priorWalk = (result.walk?.geometry?.coordinates ?? []).map(([lng, lat]) => ({
         lat,
         lng,
@@ -101,7 +107,9 @@ export async function rerouteFromLiveFix(
         lat,
         lng,
       }))
-      const path =
+      const onStoredPath = stored.length > 1 && (nearStored || result.insideRoute?.outside === false)
+      const ped = onStoredPath ? null : await fetchPedestrianRoute(fromLit, toLitDest).catch(() => null)
+      const networkPath =
         ped?.path && ped.path.length > 1 && !isLongCrowFliesPath(ped.path)
           ? ped.path
           : ped?.path && ped.path.length > 1
@@ -111,7 +119,16 @@ export async function rerouteFromLiveFix(
               : priorDrive.length > 1
                 ? priorDrive
                 : [fromLit, toLitDest]
-      const distanceM = ped?.distanceM ?? Math.round(metersBetween(fromLit, toLitDest))
+      const path = onStoredPath
+        ? remainingInsidePath(fromLit, stored)
+        : stored.length > 1
+          ? [...networkPath.slice(0, -1), ...stored]
+          : networkPath
+      const distanceM = onStoredPath
+        ? Math.round(
+            path.slice(1).reduce((sum, point, index) => sum + metersBetween(path[index], point), 0),
+          )
+        : ped?.distanceM ?? Math.round(metersBetween(fromLit, toLitDest))
       const durationSec = ped?.durationSec ?? Math.max(60, Math.round(distanceM / 1.4))
       const walkSteps = (ped?.steps?.length
         ? ped.steps
@@ -130,7 +147,11 @@ export async function rerouteFromLiveFix(
           ]
       ).map((s, i) => ({ ...s, index: i, phase: 'walk' as const }))
       const steps = stitchOutdoorWithIndoor(walkSteps, result.journey.steps)
-      const provider = ped?.provider || 'previous corridor (walk)'
+      const provider = onStoredPath
+        ? 'stored-inside-route'
+        : stored.length > 1
+          ? `${ped?.provider || 'approach'} + stored path`
+          : ped?.provider || 'previous corridor (walk)'
       return {
         ...result,
         origin: stampedOrigin,
@@ -168,7 +189,29 @@ export async function rerouteFromLiveFix(
       }
     }
 
-    const driveTarget: LatLng = parking ?? dest
+    const storedDrive = insideRouteLatLngs(result)
+    const driveHandoff =
+      storedDrive.length > 1 && result.insideRoute?.handoff
+        ? result.insideRoute.outside
+          ? {
+              latitude: result.insideRoute.handoff.latitude,
+              longitude: result.insideRoute.handoff.longitude,
+            }
+          : (() => {
+              const fromLit = toLit(fix)
+              let best = storedDrive[0]
+              let bestD = Infinity
+              for (const point of storedDrive) {
+                const d = metersBetween(fromLit, point)
+                if (d < bestD) {
+                  bestD = d
+                  best = point
+                }
+              }
+              return { latitude: best.lat, longitude: best.lng }
+            })()
+        : dest
+    const driveTarget: LatLng = parking ?? driveHandoff
     const fromLit = toLit(fix)
     const toLitDrive = toLit(driveTarget)
     // Google roads first, OSRM driving if Google fails or returns a chord.

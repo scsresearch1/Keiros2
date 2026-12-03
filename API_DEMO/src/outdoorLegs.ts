@@ -54,6 +54,31 @@ function lit(lat: number, lng: number): LatLngLit {
   return { lat: Number(lat), lng: Number(lng) }
 }
 
+export function insideRouteLatLngs(result: NavigateResult): LatLngLit[] {
+  const stops = result.insideRoute?.stops ?? []
+  return stops
+    .filter((stop) => Number.isFinite(stop.latitude) && Number.isFinite(stop.longitude))
+    .map((stop) => lit(stop.latitude, stop.longitude))
+}
+
+/** From the traveler, keep the stored points ahead. Far from every point, return the full path. */
+export function remainingInsidePath(from: LatLngLit, path: LatLngLit[], nearM = 55): LatLngLit[] {
+  if (path.length < 2) return path
+  let best = 0
+  let bestD = Infinity
+  for (let i = 0; i < path.length; i += 1) {
+    const d = metersBetween(from, path[i])
+    if (d < bestD) {
+      bestD = d
+      best = i
+    }
+  }
+  if (bestD > nearM) return path
+  const rest = path.slice(best)
+  if (rest.length < 2) return path.slice(Math.max(0, path.length - 2))
+  return [from, ...rest]
+}
+
 function isRealParkingStop(result: NavigateResult, origin: LatLngLit): LatLngLit | null {
   const p = result.parking
   if (!p || !Number.isFinite(p.latitude) || !Number.isFinite(p.longitude)) return null
@@ -94,8 +119,17 @@ export function resolveOutdoorLegs(result: NavigateResult): OutdoorPlan {
     result.entrance &&
       ((result.map3d?.routeStops?.length ?? 0) > 1 || metersBetween(entrance, unit) > 8),
   )
-  // Red D / outdoor corridor end on the unit building — not a lot entrance pin.
-  const outdoorEnd = unit
+  // Stored inside path: Google/OSM stops at the handoff. The door is the stored points.
+  const handoff = result.insideRoute?.handoff
+  const handoffLit =
+    handoff && Number.isFinite(handoff.latitude) && Number.isFinite(handoff.longitude)
+      ? lit(handoff.latitude, handoff.longitude)
+      : null
+  const outdoorEnd = handoffLit
+    ? result.insideRoute?.outside
+      ? handoffLit
+      : corridorFrom
+    : unit
 
   const toEntranceM = Math.round(metersBetween(corridorFrom, outdoorEnd))
   const parking = isRealParkingStop(result, sessionOrigin)

@@ -7,6 +7,7 @@ import dotenv from 'dotenv'
 import { loadCollection, upsert, isUsingLocalFallback, dataSourceLabel } from './lib/firebase.mjs'
 import { authenticateApiKey, extractApiKey, requireScope } from './lib/auth.mjs'
 import { buildIndoorExitJourney, buildIndoorJourney, serializeStop } from './lib/indoor.mjs'
+import { clipStoredPath, journeyFromStops, pickStoredRoute, resolveStoredStops } from './lib/insideRoute.mjs'
 import {
   fetchDriveRoute,
   fetchWeather,
@@ -440,11 +441,12 @@ app.post('/api/v1/navigate', (req, res) =>
       throw err
     }
 
-    const [buildings, floors, locations, complexes] = await Promise.all([
+    const [buildings, floors, locations, complexes, routes] = await Promise.all([
       loadCollection('buildings'),
       loadCollection('floors'),
       loadCollection('locations'),
       loadCollection('complexes'),
+      loadCollection('routes'),
     ])
 
     const building = buildings.find((b) => b.id === buildingId)
@@ -472,7 +474,36 @@ app.post('/api/v1/navigate', (req, res) =>
 
     // Prefer mapped locations; label enrichment + stair routing live in indoor.mjs.
     const indoorPool = locations.filter((l) => l.mapped !== false)
-    const indoor = buildIndoorJourney(unit, indoorPool.length ? indoorPool : locations)
+    let indoor = buildIndoorJourney(unit, indoorPool.length ? indoorPool : locations)
+    const complexKey = complex?.id || building.complexId || unit.complexId || null
+    const pickedRoute = pickStoredRoute(routes, unit, complexKey, building.id)
+    const resolvedStops = pickedRoute ? resolveStoredStops(pickedRoute.nodeNames, locations, complexKey) : null
+    const startModeRaw = req.body?.startMode === 'custom' ? 'custom' : req.body?.startMode === 'live' ? 'live' : 'demo'
+    const bodyLatEarly = Number(req.body?.originLatitude)
+    const bodyLngEarly = Number(req.body?.originLongitude)
+    const explicitOrigin =
+      startModeRaw !== 'demo' &&
+      Number.isFinite(bodyLatEarly) &&
+      Number.isFinite(bodyLngEarly)
+        ? { latitude: bodyLatEarly, longitude: bodyLngEarly }
+        : null
+    let insideRoute = null
+    if (resolvedStops) {
+      const clipped = clipStoredPath(explicitOrigin, resolvedStops)
+      indoor = journeyFromStops(clipped.stops)
+      insideRoute = {
+        id: pickedRoute.id,
+        name: pickedRoute.name || pickedRoute.destinationName,
+        scope: pickedRoute.scope || 'complex',
+        outside: clipped.outside,
+        handoff: {
+          latitude: clipped.handoff.latitude,
+          longitude: clipped.handoff.longitude,
+          name: clipped.handoff.name || 'Complex path',
+        },
+        stops: clipped.stops.map(serializeStop),
+      }
+    }
     const entry = indoor.entry || {
       latitude: unit.latitude,
       longitude: unit.longitude,
@@ -517,7 +548,8 @@ app.post('/api/v1/navigate', (req, res) =>
       (indoor.stops?.length ?? 0) > 1 ||
       (entry?.id && unit?.id && entry.id !== unit.id) ||
       String(unit.floorLabel || '').toUpperCase() !== 'L01'
-    const routeTarget = viaParking
+    // A stored inside path keeps Google/OSM on the approach. The door is reached on the stored points.
+    const routeTarget = viaParking || insideRoute
       ? {
           latitude: entrancePoint.latitude,
           longitude: entrancePoint.longitude,
@@ -644,6 +676,11 @@ app.post('/api/v1/navigate', (req, res) =>
         : indoorContinues
           ? `Drive/walk to ${unit.name || 'destination'}, then continue indoors from ${entrancePoint.name}.`
           : 'Point-to-point: start → destination.'
+    }
+    if (insideRoute) {
+      outdoorNote = insideRoute.outside
+        ? `Google and OpenStreetMap to ${insideRoute.handoff.name}. Then follow the stored path to ${unit.name}.`
+        : `Follow the stored path to ${unit.name}.`
     }
     const weather = await weatherPromise
     const originMiles = Math.round(milesBetween(origin, routeTarget) * 10) / 10
@@ -801,6 +838,7 @@ app.post('/api/v1/navigate', (req, res) =>
               : 'Point-to-point: start → entrance → unit (no parking).',
           steps: journeySteps,
         },
+        insideRoute,
         indoor: {
           distanceM: indoor.distanceM,
           walkMinutes: indoor.walkMinutes,

@@ -18,7 +18,13 @@ import {
   isLongCrowFliesPath,
 } from '../pedestrianRoute'
 import { resolvePuckPose, type LiveFix, type LiveProgress } from '../liveNavigation'
-import { metersBetween, resolveOutdoorLegs, type OutdoorLeg } from '../outdoorLegs'
+import {
+  insideRouteLatLngs,
+  metersBetween,
+  remainingInsidePath,
+  resolveOutdoorLegs,
+  type OutdoorLeg,
+} from '../outdoorLegs'
 
 /** Highlight extracted site driveways so the visible driveway is obvious. */
 const DRIVEWAY_LAYER = '#f59e0b'
@@ -861,7 +867,11 @@ export function OutdoorMap({
         })
       })
 
-      if (!outdoorPlan.legs.length && metersBetween(origin, destination) <= 25) {
+      if (
+        !outdoorPlan.legs.length &&
+        insideRouteLatLngs(result).length < 2 &&
+        metersBetween(origin, destination) <= 25
+      ) {
         if (session !== routeSessionRef.current) return
         setMapError('')
         setSiteNet({ driveways: 0, sidewalks: 0, routedOn: 'at destination' })
@@ -877,12 +887,32 @@ export function OutdoorMap({
       const guidanceAcc: JourneyStep[] = []
 
       let lastMileDone = false
+      const storedPath = insideRouteLatLngs(result)
+      let storedPainted = false
+      function paintStoredInside() {
+        if (storedPainted || storedPath.length < 2) return
+        const from = storedPath[0]
+        const to = storedPath[storedPath.length - 1]
+        corridorWalk.push(...storedPath)
+        drawPath(storedPath, from, to, 'walk-dots', 24)
+        sources.add('stored-inside-route')
+        for (const step of result.journey.steps) {
+          if (step.phase !== 'indoor') continue
+          guidanceAcc.push({ ...step, index: guidanceAcc.length })
+        }
+        storedPainted = true
+        lastMileDone = true
+      }
       /** Drive last-mile: red-dot walk from road/parking drop-off to D (same as Walk mode). */
       async function paintLastMileWalk(
         from: google.maps.LatLngLiteral,
         to: google.maps.LatLngLiteral,
       ) {
         if (session !== routeSessionRef.current || lastMileDone) return
+        if (storedPath.length > 1) {
+          paintStoredInside()
+          return
+        }
         const gapFrom = metersBetween(from, to)
         if (gapFrom <= 2.5) {
           lastMileDone = true
@@ -948,7 +978,9 @@ export function OutdoorMap({
       const legsToDraw: OutdoorLeg[] =
         outdoorPlan.legs.length > 0
           ? outdoorPlan.legs
-          : [
+          : storedPath.length > 1
+            ? []
+            : [
               {
                 id: 'drive-toward-destination',
                 mode: 'DRIVE',
@@ -991,6 +1023,12 @@ export function OutdoorMap({
         const liveOrigin = result.origin.liveFrom
           ? latLngLiteral(result.origin.liveFrom.latitude, result.origin.liveFrom.longitude)
           : origin
+        const routeAim =
+          storedPath.length > 1 && result.insideRoute?.handoff
+            ? result.insideRoute.outside
+              ? storedPath[0]
+              : remainingInsidePath(liveOrigin, storedPath)[0]
+            : destination
 
         async function snapToRoads(
           candidate: google.maps.LatLngLiteral[],
@@ -998,18 +1036,18 @@ export function OutdoorMap({
         ): Promise<google.maps.LatLngLiteral[]> {
           let path =
             candidate.length > 1
-              ? remainingPathFromLive(candidate, liveOrigin, destination)
+              ? remainingPathFromLive(candidate, liveOrigin, routeAim)
               : []
           if (path.length > 1 && !isLongCrowFliesPath(path)) return path
           try {
             const routed =
               mode === 'walk'
-                ? await fetchPedestrianRoute(liveOrigin, destination)
-                : await fetchOsrmDrivingRoute(liveOrigin, destination).catch(() =>
-                    fetchPedestrianRoute(liveOrigin, destination),
+                ? await fetchPedestrianRoute(liveOrigin, routeAim)
+                : await fetchOsrmDrivingRoute(liveOrigin, routeAim).catch(() =>
+                    fetchPedestrianRoute(liveOrigin, routeAim),
                   )
             if (routed.path.length > 1 && !isLongCrowFliesPath(routed.path)) {
-              return remainingPathFromLive(routed.path, liveOrigin, destination)
+              return remainingPathFromLive(routed.path, liveOrigin, routeAim)
             }
           } catch {
             /* keep candidate */
@@ -1017,7 +1055,33 @@ export function OutdoorMap({
           return path.length > 1 ? path : candidate
         }
 
-        if (liveWalk) {
+        if (liveWalk && storedPath.length > 1) {
+          const near = storedPath.some((point) => metersBetween(liveOrigin, point) <= 55)
+          let path: google.maps.LatLngLiteral[]
+          if (near || result.insideRoute?.outside === false) {
+            path = remainingInsidePath(liveOrigin, storedPath)
+          } else {
+            let approach: google.maps.LatLngLiteral[] = []
+            try {
+              const ped = await fetchPedestrianRoute(liveOrigin, storedPath[0])
+              if (session !== routeSessionRef.current) return
+              if (ped.path.length > 1) approach = ped.path
+            } catch {
+              /* stored points still draw */
+            }
+            path = approach.length > 1 ? [...approach.slice(0, -1), ...storedPath] : storedPath
+          }
+          if (session !== routeSessionRef.current) return
+          if (path.length > 1) {
+            corridorWalk.push(...path)
+            drawPath(path, path[0], path[path.length - 1], 'walk-dots', 22)
+            sources.add('stored-inside-route')
+          }
+          for (const step of result.journey.steps) {
+            if (step.phase !== 'indoor' && step.phase !== 'walk') continue
+            guidanceAcc.push({ ...step, index: guidanceAcc.length })
+          }
+        } else if (liveWalk) {
           const raw = preferNetworkPath(
             walkPath.length > 1 ? walkPath : [],
             preferNetworkPath(drivePath, lastActivePathRef.current),
@@ -1281,6 +1345,7 @@ export function OutdoorMap({
       )
 
       if (session !== routeSessionRef.current) return
+      paintStoredInside()
       // If drive painted but walk does not reach D yet, add/finish red-dot last mile.
       if (corridorDrive.length > 1) {
         const driveEnd = corridorDrive[corridorDrive.length - 1]
