@@ -765,7 +765,8 @@ export function KeriosaImportPanel() {
           Auto-checks every ~3s for <strong>new</strong> phone locks only (not a full re-download).
           Mapping: <strong>property → complex</strong>, <strong>building → building</strong>,{' '}
           <strong>floor → floor</strong>, <strong>house → unit</strong> (type from{' '}
-          <code>point_type</code>). Duplicate locks are highlighted.
+          <code>point_type</code>). Use <strong>Sidewalk</strong> for outdoor campus paths
+          (not <strong>Corridor</strong> — that is indoors). Duplicate locks are highlighted.
         </p>
         {syncError ? <p className="k-inline-notice k-inline-notice--danger">{syncError}</p> : null}
         {notice ? <p className="k-inline-notice">{notice}</p> : null}

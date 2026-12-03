@@ -42,6 +42,7 @@ const locationTypes: LocationType[] = [
   'Stairs',
   'Elevator',
   'Corridor',
+  'Sidewalk',
   'Pool',
   'Gym',
   'Lobby',

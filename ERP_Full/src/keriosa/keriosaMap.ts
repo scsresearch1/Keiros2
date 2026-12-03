@@ -20,6 +20,7 @@ const LOCATION_TYPES: LocationType[] = [
   'Stairs',
   'Elevator',
   'Corridor',
+  'Sidewalk',
   'Pool',
   'Gym',
   'Lobby',
@@ -64,6 +65,10 @@ export function looksLikeDwelling(label: string): boolean {
 export function inferLocationType(pointType: string, house: string): LocationType {
   // Keriosa often tags dwellings as point_type "entry" — house/name wins when it is a unit.
   if (looksLikeDwelling(house)) return 'Unit'
+  // Campus lock-plan ids: S01 sidewalk node, D131 door, etc.
+  const houseId = house.trim()
+  if (/^s\d+/i.test(houseId)) return 'Sidewalk'
+  if (/^d\d+/i.test(houseId)) return 'Door'
 
   const pt = normLabel(pointType)
   const map: Record<string, LocationType> = {
@@ -77,6 +82,10 @@ export function inferLocationType(pointType: string, house: string): LocationTyp
     amenity: 'Amenity',
     corridor: 'Corridor',
     hallway: 'Corridor',
+    sidewalk: 'Sidewalk',
+    footway: 'Sidewalk',
+    crossing: 'Sidewalk',
+    path: 'Sidewalk',
     stairs: 'Stairs',
     stair: 'Stairs',
     elevator: 'Elevator',
@@ -87,6 +96,7 @@ export function inferLocationType(pointType: string, house: string): LocationTyp
     gym: 'Gym',
   }
   if (map[pt]) return map[pt]
+  if (pt.includes('sidewalk') || pt.includes('footway')) return 'Sidewalk'
   if (pt.includes('room')) return 'Room'
   return 'Unit'
 }

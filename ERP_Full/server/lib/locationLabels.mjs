@@ -45,6 +45,7 @@ export function inferLocationType(loc) {
   if (/\bElevator\b/i.test(name)) return 'Elevator'
   if (/\bStair/i.test(name)) return 'Stairs'
   if (/\bCorridor|Hallway|Hall\b/i.test(name)) return 'Corridor'
+  if (/\bSidewalk|Footway|Crossing\b/i.test(name) || /^S\d+/i.test(name.trim())) return 'Sidewalk'
   if (/\bDoor\b/i.test(name)) return 'Door'
   if (/\bParking\b/i.test(name)) return 'Parking'
   return current || 'Amenity'
