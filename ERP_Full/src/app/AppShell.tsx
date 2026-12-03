@@ -93,7 +93,7 @@ export function AppShell({ email, onSignOut, onSessionExpired }: AppShellProps) 
           id: property.id,
           name: property.name,
           city: property.city,
-          timeZone: timeZoneForCity(property.city),
+          timeZone: timeZoneForCity(property.city, property.address ?? ''),
         }))
         .sort((a, b) => a.name.localeCompare(b.name)),
     )
