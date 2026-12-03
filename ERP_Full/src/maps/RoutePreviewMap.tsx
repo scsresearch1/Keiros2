@@ -1,97 +1,233 @@
-import { useEffect, useMemo, useRef } from 'react'
-import L from 'leaflet'
-import 'leaflet/dist/leaflet.css'
-import type { Location } from '../data/erpData'
-import { boundsOf } from './geo'
-import { OSM_ATTRIBUTION, OSM_DARK_URL } from './osmTiles'
+import { useEffect, useRef, useState } from 'react'
+import type { Location, LocationType } from '../data/erpData'
+
+const MAPS_KEY =
+  String(import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim() ||
+  'AIzaSyCnQijsiKFJtL39zOTCQfGUQ_Bkju5hWiY'
+
+type GLatLng = { lat: () => number; lng: () => number }
+type GMap = {
+  fitBounds: (bounds: GBounds, padding?: number) => void
+  panTo: (pos: { lat: number; lng: number }) => void
+  setCenter: (pos: { lat: number; lng: number }) => void
+  setZoom: (zoom: number) => void
+}
+type GBounds = { extend: (pos: { lat: number; lng: number }) => void }
+type GOverlay = { setMap: (map: GMap | null) => void }
+type GPolyline = { setMap: (map: GMap | null) => void }
+type GMaps = {
+  maps: {
+    Map: new (el: HTMLElement, opts: Record<string, unknown>) => GMap
+    LatLng: new (lat: number, lng: number) => GLatLng
+    LatLngBounds: new () => GBounds
+    OverlayView: new () => GOverlay & {
+      getPanes: () => { overlayMouseTarget: HTMLElement } | null
+      getProjection: () => { fromLatLngToDivPixel: (ll: GLatLng) => { x: number; y: number } | null } | null
+      onAdd?: () => void
+      draw?: () => void
+      onRemove?: () => void
+    }
+    Polyline: new (opts: Record<string, unknown>) => GPolyline
+  }
+}
+
+type PointKind = 'sidewalk' | 'stairs' | 'unit'
+
+const KIND_COLOR: Record<PointKind, string> = {
+  sidewalk: '#0f766e',
+  stairs: '#d97706',
+  unit: '#7c3aed',
+}
+
+function mapsGlobal(): GMaps | null {
+  return (window as Window & { google?: GMaps }).google ?? null
+}
+
+function loadGoogleMaps(): Promise<GMaps> {
+  const ready = mapsGlobal()
+  if (ready?.maps?.Map && ready.maps.Polyline) return Promise.resolve(ready)
+  const w = window as Window & { __keirosErpMaps?: Promise<GMaps> }
+  if (w.__keirosErpMaps) return w.__keirosErpMaps
+  w.__keirosErpMaps = new Promise((resolve, reject) => {
+    const script = document.createElement('script')
+    script.dataset.keirosMaps = 'erp'
+    script.async = true
+    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(MAPS_KEY)}&v=weekly`
+    script.onload = () => {
+      const g = mapsGlobal()
+      if (g?.maps?.Map) resolve(g)
+      else reject(new Error('Google Maps loaded without a map constructor.'))
+    }
+    script.onerror = () => reject(new Error('Google Maps failed to load.'))
+    document.head.appendChild(script)
+  })
+  return w.__keirosErpMaps
+}
+
+function pointKind(type: LocationType, name: string): PointKind {
+  if (type === 'Stairs' || type === 'Elevator') return 'stairs'
+  if (type === 'Unit' || type === 'Door' || type === 'Room' || /^d\d+$/i.test(name)) return 'unit'
+  return 'sidewalk'
+}
 
 type Props = {
   stops: Location[]
   activeIndex: number
-  title?: string
+  onSelectIndex?: (index: number) => void
 }
 
-export function RoutePreviewMap({ stops, activeIndex }: Props) {
+export function RoutePreviewMap({ stops, activeIndex, onSelectIndex }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null)
-  const mapRef = useRef<L.Map | null>(null)
-  const layerRef = useRef<L.LayerGroup | null>(null)
+  const mapRef = useRef<GMap | null>(null)
+  const overlaysRef = useRef<GOverlay[]>([])
+  const linesRef = useRef<GPolyline[]>([])
+  const fittedKey = useRef('')
+  const [mapError, setMapError] = useState('')
+  const [mapReady, setMapReady] = useState(false)
+  const stopKey = stops.map((stop) => `${stop.id}:${stop.latitude}:${stop.longitude}`).join('|')
 
   useEffect(() => {
-    if (!hostRef.current || mapRef.current) return
-    const map = L.map(hostRef.current, {
-      zoomControl: true,
-      attributionControl: true,
-      preferCanvas: true,
-    })
-    L.tileLayer(OSM_DARK_URL, {
-      attribution: OSM_ATTRIBUTION,
-      maxZoom: 20,
-    }).addTo(map)
-    const overlay = L.layerGroup().addTo(map)
-    mapRef.current = map
-    layerRef.current = overlay
-    requestAnimationFrame(() => map.invalidateSize())
+    const host = hostRef.current
+    if (!host) return
+    let cancelled = false
+    void loadGoogleMaps()
+      .then((google) => {
+        if (cancelled || !hostRef.current) return
+        setMapError('')
+        if (!mapRef.current) {
+          mapRef.current = new google.maps.Map(hostRef.current, {
+            center: { lat: 36.7378, lng: -119.7871 },
+            zoom: 17,
+            mapTypeId: 'roadmap',
+            mapTypeControl: true,
+            streetViewControl: false,
+            fullscreenControl: true,
+          })
+        }
+        setMapReady(true)
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setMapError(err instanceof Error ? err.message : 'Google Maps failed to load.')
+      })
     return () => {
-      map.remove()
-      mapRef.current = null
-      layerRef.current = null
+      cancelled = true
     }
   }, [])
 
   useEffect(() => {
     const map = mapRef.current
-    const overlay = layerRef.current
-    if (!map || !overlay) return
-    overlay.clearLayers()
+    if (!map || !mapReady) return
+    const google = mapsGlobal()
+    if (!google) return
+
+    for (const overlay of overlaysRef.current) overlay.setMap(null)
+    for (const line of linesRef.current) line.setMap(null)
+    overlaysRef.current = []
+    linesRef.current = []
+
     if (!stops.length) return
 
-    const latlngs = stops.map((s) => [s.latitude, s.longitude] as [number, number])
-    if (latlngs.length > 1) {
-      L.polyline(latlngs, { color: '#fbbf24', weight: 5, opacity: 0.95 }).addTo(overlay)
+    for (let i = 1; i < stops.length; i += 1) {
+      const from = stops[i - 1]
+      const to = stops[i]
+      const kind = pointKind(to.type, to.name) === 'stairs' || pointKind(from.type, from.name) === 'stairs'
+        ? 'stairs'
+        : pointKind(to.type, to.name) === 'unit'
+          ? 'unit'
+          : 'sidewalk'
+      linesRef.current.push(
+        new google.maps.Polyline({
+          map,
+          path: [
+            { lat: from.latitude, lng: from.longitude },
+            { lat: to.latitude, lng: to.longitude },
+          ],
+          strokeColor: KIND_COLOR[kind],
+          strokeOpacity: 0.95,
+          strokeWeight: kind === 'stairs' ? 6 : 5,
+          zIndex: 2,
+        }),
+      )
     }
 
+    const bounds = new google.maps.LatLngBounds()
     stops.forEach((stop, index) => {
-      const active = index === activeIndex
-      L.marker([stop.latitude, stop.longitude], {
-        icon: L.divIcon({
-          className: active ? 'k-wf-step is-active-step' : 'k-wf-step',
-          html: `<span>${index + 1}</span>`,
-          iconSize: [26, 26],
-          iconAnchor: [13, 13],
+      bounds.extend({ lat: stop.latitude, lng: stop.longitude })
+      const kind = pointKind(stop.type, stop.name)
+      const role = index === 0 ? 'start' : index === stops.length - 1 ? 'dest' : 'mid'
+      overlaysRef.current.push(
+        placePin(google, map, stop, {
+          kind,
+          role,
+          active: index === activeIndex,
+          onClick: () => onSelectIndex?.(index),
         }),
-        interactive: false,
-      }).addTo(overlay)
-
-      if (active) {
-        L.circleMarker([stop.latitude, stop.longitude], {
-          radius: 14,
-          color: '#5eead4',
-          weight: 2,
-          fillOpacity: 0.15,
-        }).addTo(overlay)
-      }
+      )
     })
 
-    const box = boundsOf(stops.map((s) => ({ lat: s.latitude, lng: s.longitude })))
-    if (box) map.fitBounds(box, { padding: [40, 40], maxZoom: 19 })
-    if (stops[activeIndex]) {
-      map.panTo([stops[activeIndex].latitude, stops[activeIndex].longitude])
+    if (fittedKey.current !== stopKey) {
+      fittedKey.current = stopKey
+      if (stops.length === 1) {
+        map.setCenter({ lat: stops[0].latitude, lng: stops[0].longitude })
+        map.setZoom(18)
+      } else {
+        map.fitBounds(bounds, 56)
+      }
+    } else {
+      const active = stops[activeIndex]
+      if (active) map.panTo({ lat: active.latitude, lng: active.longitude })
     }
-  }, [stops, activeIndex])
+  }, [activeIndex, mapReady, onSelectIndex, stopKey, stops])
 
-  return <div ref={hostRef} className="k-route-preview-map is-dark-basemap" role="application" aria-label="Route preview map" />
+  return (
+    <div className="k-route-gmap">
+      <div ref={hostRef} className="k-route-preview-map" role="application" aria-label="Route preview map" />
+      <ul className="k-route-legend" aria-label="Point colors">
+        <li><i className="is-start" /> S start</li>
+        <li><i className="is-sidewalk" /> Sidewalk</li>
+        <li><i className="is-stairs" /> Stairs</li>
+        <li><i className="is-unit" /> Unit</li>
+        <li><i className="is-dest" /> D unit</li>
+      </ul>
+      {mapError ? <p className="k-inline-notice k-inline-notice--danger">{mapError}</p> : null}
+    </div>
+  )
 }
 
-export function useRouteStopLabels(stops: Location[]) {
-  return useMemo(
-    () =>
-      stops.map((stop, index) => ({
-        id: `${stop.id}-${index}`,
-        index,
-        name: stop.name,
-        detail: `${stop.buildingName} · ${stop.floorLabel} · ${stop.type}`,
-        location: stop,
-      })),
-    [stops],
-  )
+function placePin(
+  google: GMaps,
+  map: GMap,
+  stop: Location,
+  opts: { kind: PointKind; role: 'start' | 'dest' | 'mid'; active: boolean; onClick: () => void },
+): GOverlay {
+  const overlay = new google.maps.OverlayView()
+  let root: HTMLButtonElement | null = null
+  overlay.onAdd = () => {
+    root = document.createElement('button')
+    root.type = 'button'
+    root.className = `k-route-pin k-route-pin--${opts.kind} k-route-pin--${opts.role}${opts.active ? ' is-active' : ''}`
+    root.title = `${stop.name} · ${stop.type}`
+    const mark = document.createElement('span')
+    mark.className = opts.role === 'mid' ? 'k-route-pin__dot' : 'k-route-pin__badge'
+    mark.textContent = opts.role === 'start' ? 'S' : opts.role === 'dest' ? 'D' : ''
+    const name = document.createElement('span')
+    name.className = 'k-route-pin__name'
+    name.textContent = stop.name
+    root.append(mark, name)
+    root.addEventListener('click', opts.onClick)
+    overlay.getPanes()?.overlayMouseTarget.appendChild(root)
+  }
+  overlay.draw = () => {
+    if (!root) return
+    const point = overlay.getProjection()?.fromLatLngToDivPixel(new google.maps.LatLng(stop.latitude, stop.longitude))
+    if (!point) return
+    root.style.left = `${point.x}px`
+    root.style.top = `${point.y}px`
+  }
+  overlay.onRemove = () => {
+    root?.remove()
+    root = null
+  }
+  overlay.setMap(map)
+  return overlay
 }

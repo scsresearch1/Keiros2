@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import type { PageId } from '../app/nav'
 import type { InsideRouteScope, Route, RouteStatus } from '../data/erpData'
 import { useErpData } from '../data/ErpDataProvider'
-import { BuildingBlueprint3D } from '../maps/BuildingBlueprint3D'
 import {
   locationsForScope,
   parsePastedRoutes,
@@ -454,7 +453,7 @@ export function RoutesPage({ onNavigate }: PageProps) {
 
 export function RoutePreviewPage({ onNavigate }: PageProps) {
   const { data } = useErpData()
-  const { buildings, floors, locations } = data
+  const { locations } = data
   const hydrated = useMemo(
     () => hydrateRoutes(data.routes, locations).filter((route) => (route.nodeNames?.length ?? 0) >= 2),
     [data.routes, locations],
@@ -463,13 +462,8 @@ export function RoutePreviewPage({ onNavigate }: PageProps) {
   const [accessible, setAccessible] = useState(false)
   const [step, setStep] = useState(0)
   const [tick, setTick] = useState(0)
-  const [viewMode, setViewMode] = useState<'2D' | '3D'>('2D')
 
   const route = hydrated.find((item) => item.id === routeId) ?? hydrated[0]
-
-  useEffect(() => {
-    if (route?.nodeNames?.length) setViewMode('2D')
-  }, [route?.id, route?.nodeNames?.length])
 
   const stats = useMemo(() => {
     if (route?.nodeNames?.length) {
@@ -496,11 +490,6 @@ export function RoutePreviewPage({ onNavigate }: PageProps) {
   }, [route, accessible, tick, locations])
 
   const stops = stats?.stops ?? []
-  const activeStop = stops[Math.min(step, Math.max(stops.length - 1, 0))]
-  const previewBuilding = useMemo(() => {
-    if (!activeStop) return buildings[0]
-    return buildings.find((b) => b.id === activeStop.buildingId) ?? buildings[0]
-  }, [activeStop, buildings])
 
   function exportSteps() {
     if (!route || !stats) return
@@ -541,35 +530,17 @@ export function RoutePreviewPage({ onNavigate }: PageProps) {
     <>
       <PageHeader
         title="Route Preview"
-        subtitle="Walk the path in 3D blueprint or 2D map."
+        subtitle="The stored path on Google Maps. S is the start. D is the unit."
         actions={
-          <div className="k-route-preview-actions">
-            <div className="k-segment">
-              <button
-                type="button"
-                className={viewMode === '2D' ? 'is-active' : ''}
-                onClick={() => setViewMode('2D')}
-              >
-                2D
-              </button>
-              <button
-                type="button"
-                className={viewMode === '3D' ? 'is-active' : ''}
-                onClick={() => setViewMode('3D')}
-              >
-                3D
-              </button>
-            </div>
-            <button type="button" className="k-btn k-btn--ghost" onClick={exportSteps} disabled={!stats}>
-              Export steps
-            </button>
-          </div>
+          <button type="button" className="k-btn k-btn--ghost" onClick={exportSteps} disabled={!stats}>
+            Export steps
+          </button>
         }
       />
       <aside className="k-help-note" aria-label="Route preview help">
         <strong>Stored path</strong>
         <div>
-          The map walks the points you pasted, in that order. Switch to 3D for the building blueprint.
+          Sidewalks, stairs, and units are colored on the path. S marks the start. D marks the unit at the end.
         </div>
       </aside>
       <Toolbar>
@@ -619,35 +590,15 @@ export function RoutePreviewPage({ onNavigate }: PageProps) {
 
       <SplitView
         left={
-          <Panel
-            title={`${route.propertyName} · ${viewMode} · ${previewBuilding?.name ?? 'Building'}`}
-            className="k-route-map-panel"
-          >
+          <Panel title={`${route.propertyName} · Google Maps`} className="k-route-map-panel">
             {!stops.length ? (
               <EmptyHint text="Could not resolve endpoints for this route." />
-            ) : viewMode === '3D' && previewBuilding ? (
-              <BuildingBlueprint3D
-                key={`${previewBuilding.id}-${route.id}`}
-                building={previewBuilding}
-                floors={floors}
-                locations={locations}
-                selectedFloorId={activeStop?.floorId ?? null}
-                selectedUnitId={activeStop?.id ?? null}
-                showLabels
-                routeStops={stops}
-                activeRouteIndex={Math.min(step, stops.length - 1)}
-                onSelectRouteStep={setStep}
-                onSelectFloor={(floorId) => {
-                  const idx = stops.findIndex((s) => s.floorId === floorId)
-                  if (idx >= 0) setStep(idx)
-                }}
-                onSelectUnit={(unitId) => {
-                  const idx = stops.findIndex((s) => s.id === unitId)
-                  if (idx >= 0) setStep(idx)
-                }}
-              />
             ) : (
-              <RoutePreviewMap stops={stops} activeIndex={Math.min(step, stops.length - 1)} />
+              <RoutePreviewMap
+                stops={stops}
+                activeIndex={Math.min(step, stops.length - 1)}
+                onSelectIndex={setStep}
+              />
             )}
           </Panel>
         }
@@ -699,7 +650,7 @@ export function RoutePreviewPage({ onNavigate }: PageProps) {
                       className={index === step ? 'is-active' : ''}
                       onClick={() => setStep(index)}
                     >
-                      <span>{index + 1}</span>
+                      <span>{index === 0 ? 'S' : index === stops.length - 1 ? 'D' : index + 1}</span>
                       <div>
                         <strong>{item.name}</strong>
                         <small>

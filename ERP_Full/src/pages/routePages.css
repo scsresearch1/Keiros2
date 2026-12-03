@@ -10,28 +10,113 @@
   flex-wrap: wrap;
 }
 
+.k-route-gmap {
+  position: relative;
+}
+
 .k-route-preview-map {
   width: 100%;
   height: min(62vh, 560px);
   min-height: 420px;
-  background: #0b1220;
+  background: #e7eef6;
 }
 
-.k-route-map-panel .k-bp3d {
-  height: min(62vh, 560px);
-  min-height: 420px;
-  border-radius: 0;
+.k-route-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  margin: 0;
+  padding: 0.55rem 0.75rem 0.65rem;
+  list-style: none;
+  font-size: 0.75rem;
+  color: var(--text-muted);
 }
 
-.k-route-preview-map .leaflet-container {
-  width: 100%;
-  height: 100%;
-  background: #0b1220;
-  font: inherit;
+.k-route-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
 }
 
-.k-route-preview-map.is-dark-basemap .leaflet-tile-pane {
-  filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.92);
+.k-route-legend i {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  display: inline-block;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.35);
+}
+
+.k-route-legend i.is-start { background: #1a73e8; }
+.k-route-legend i.is-sidewalk { background: #0f766e; }
+.k-route-legend i.is-stairs { background: #d97706; }
+.k-route-legend i.is-unit { background: #7c3aed; }
+.k-route-legend i.is-dest { background: #ea4335; }
+
+.k-route-pin {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 0.28rem;
+  transform: translate(-11px, -11px);
+  z-index: 2;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.k-route-pin__dot,
+.k-route-pin__badge {
+  flex: 0 0 auto;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.45);
+}
+
+.k-route-pin__dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+
+.k-route-pin--sidewalk .k-route-pin__dot { background: #0f766e; }
+.k-route-pin--stairs .k-route-pin__dot { background: #d97706; border-radius: 3px; }
+.k-route-pin--unit .k-route-pin__dot { background: #7c3aed; }
+
+.k-route-pin__badge {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font: 800 12px/1 ui-sans-serif, system-ui, sans-serif;
+}
+
+.k-route-pin--start .k-route-pin__badge { background: #1a73e8; }
+.k-route-pin--dest .k-route-pin__badge { background: #ea4335; }
+
+.k-route-pin__name {
+  font: 700 11px/1.2 ui-sans-serif, system-ui, sans-serif;
+  color: #0f172a;
+  background: #fff;
+  border-radius: 4px;
+  padding: 0.12rem 0.32rem;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.28);
+}
+
+.k-route-pin--sidewalk .k-route-pin__name { box-shadow: inset 3px 0 0 #0f766e, 0 1px 2px rgba(15, 23, 42, 0.28); }
+.k-route-pin--stairs .k-route-pin__name { box-shadow: inset 3px 0 0 #d97706, 0 1px 2px rgba(15, 23, 42, 0.28); }
+.k-route-pin--unit .k-route-pin__name { box-shadow: inset 3px 0 0 #7c3aed, 0 1px 2px rgba(15, 23, 42, 0.28); }
+
+.k-route-pin.is-active {
+  z-index: 4;
+}
+
+.k-route-pin.is-active .k-route-pin__dot,
+.k-route-pin.is-active .k-route-pin__badge {
+  box-shadow: 0 0 0 4px rgba(14, 165, 233, 0.45);
 }
 
 .k-route-mini-steps {
