@@ -71,7 +71,7 @@ export const navGroups: NavGroup[] = [
       { id: 'buildings', label: 'Buildings' },
       { id: 'floors', label: 'Floors' },
       { id: 'locations', label: 'Units / Locations' },
-      { id: 'map-viewer', label: 'Wayfinding Map' },
+      { id: 'map-viewer', label: 'Map View' },
       { id: 'routes', label: 'Route Management' },
       { id: 'route-preview', label: 'Route Preview' },
     ],

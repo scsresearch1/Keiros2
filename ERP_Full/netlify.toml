@@ -29,6 +29,7 @@
 
 [build.environment]
   NODE_VERSION = "22"
+  VITE_GOOGLE_MAPS_API_KEY = "AIzaSyCnQijsiKFJtL39zOTCQfGUQ_Bkju5hWiY"
 
 # Environment variables (Netlify UI):
 #   VITE_USE_FIREBASE=true
