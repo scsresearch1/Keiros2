@@ -57,7 +57,7 @@ export function pickStoredRoute(routes, unit, complexId, buildingId) {
   )
   const active = (routes || []).filter(
     (route) =>
-      norm(route?.status) === 'ACTIVE' &&
+      norm(route?.status) !== 'DISABLED' &&
       Array.isArray(route.nodeNames) &&
       route.nodeNames.length >= 2,
   )
@@ -95,7 +95,7 @@ export function resolveStoredStops(nodeNames, locations, complexId) {
   const stops = []
   for (const raw of nodeNames || []) {
     const hit = pool.find((loc) => samePoint(loc, raw) && hasCoords(loc))
-    if (!hit) return null
+    if (!hit) continue
     if (stops[stops.length - 1]?.id === hit.id) continue
     stops.push(hit)
   }

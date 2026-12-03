@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { PageId } from '../app/nav'
 import type { InsideRouteScope, Route, RouteStatus } from '../data/erpData'
 import { useErpData } from '../data/ErpDataProvider'
@@ -107,7 +107,7 @@ export function RoutesPage({ onNavigate }: PageProps) {
         return {
           ...row,
           missing: resolved.missing,
-          meters: resolved.missing.length ? 0 : pathMeters(resolved.stops),
+          meters: pathMeters(resolved.stops),
         }
       }),
     [parsed, pool],
@@ -117,6 +117,13 @@ export function RoutesPage({ onNavigate }: PageProps) {
     () => data.routes.filter((route) => (route.nodeNames?.length ?? 0) >= 2),
     [data.routes],
   )
+  const activatedDrafts = useRef(new Set<string>())
+  useEffect(() => {
+    const drafts = stored.filter((route) => route.status === 'Draft' && !activatedDrafts.current.has(route.id))
+    if (!drafts.length) return
+    for (const route of drafts) activatedDrafts.current.add(route.id)
+    void Promise.all(drafts.map((route) => upsert('routes', { ...route, status: 'Active' as const })))
+  }, [stored, upsert])
   const shown = stored.filter((route) => {
     const hay = `${route.propertyName} ${route.name} ${route.destinationName ?? ''} ${(route.nodeNames ?? []).join(' ')}`
     return (
@@ -165,7 +172,6 @@ export function RoutesPage({ onNavigate }: PageProps) {
     }
     const existing = data.routes.filter((route) => (route.nodeNames?.length ?? 0) >= 2)
     const used: Route[] = [...data.routes]
-    let drafts = 0
     const writes: Route[] = preview.map((row) => {
       const prior = existing.find(
         (route) =>
@@ -174,8 +180,6 @@ export function RoutesPage({ onNavigate }: PageProps) {
           (scope === 'complex' ? route.complexId === meta.complexId && !route.buildingId : route.buildingId === meta.buildingId),
       )
       const resolved = resolveNodeNames(row.nodes, pool)
-      const ready = resolved.missing.length === 0 && resolved.stops.length >= 2
-      if (!ready) drafts += 1
       const from = resolved.stops[0]
       const to = resolved.stops[resolved.stops.length - 1]
       const next: Route = {
@@ -184,8 +188,8 @@ export function RoutesPage({ onNavigate }: PageProps) {
         propertyName: meta.propertyName,
         name: row.destination,
         waypoints: row.nodes.length,
-        status: ready ? 'Active' : 'Draft',
-        avgDurationMin: ready ? estimateWalkMinutes(pathMeters(resolved.stops), 0, false) : 0,
+        status: 'Active',
+        avgDurationMin: resolved.stops.length >= 2 ? estimateWalkMinutes(pathMeters(resolved.stops), 0, false) : 0,
         fromLocationId: from?.id || '',
         toLocationId: to?.id || '',
         scope,
@@ -208,9 +212,7 @@ export function RoutesPage({ onNavigate }: PageProps) {
       })
       setSelected(writes[0]?.id ?? null)
       flash(
-        drafts
-          ? `Stored ${writes.length} routes. ${drafts} saved as draft until every point exists in Firebase.`
-          : `Stored ${writes.length} routes. Active paths are used inside this ${scope === 'complex' ? 'complex' : 'apartment'}.`,
+        `Stored ${writes.length} routes. Missing points are skipped. The rest of the path is used inside this ${scope === 'complex' ? 'complex' : 'apartment'}.`,
       )
     } catch {
       flash('Saved locally — Firestore sync failed.')
@@ -219,10 +221,6 @@ export function RoutesPage({ onNavigate }: PageProps) {
 
   async function setRouteStatus(next: RouteStatus) {
     if (!current) return
-    if (next === 'Active' && (currentResolved?.missing.length ?? 0) > 0) {
-      flash('Add the missing points in Firebase before activating this path.')
-      return
-    }
     const updated: Route = { ...current, status: next, missingNames: currentResolved?.missing ?? current.missingNames }
     try {
       await upsert('routes', updated)
@@ -257,8 +255,8 @@ export function RoutesPage({ onNavigate }: PageProps) {
       <aside className="k-help-note" aria-label="Inside route help">
         <strong>Inside paths</strong>
         <div>
-          One line per destination. Example: D129 S01 → S02 → S03 → S15 → S16 → D129. Points that are
-          not in Firebase yet are kept and the route stays a draft until they exist.
+          One line per destination. Example: D129 S01 → S02 → S03 → S15 → S16 → D129. Names that are
+          not in Firebase yet are skipped. The remaining points still form the path.
         </div>
       </aside>
       {notice ? <p className="k-inline-notice">{notice}</p> : null}
