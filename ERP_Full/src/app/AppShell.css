@@ -204,6 +204,25 @@
   color: var(--sidebar-active-text);
 }
 
+.app-shell__nav-link .app-shell__chevron {
+  margin-left: auto;
+}
+
+.app-shell__nav-sublist {
+  list-style: none;
+  margin: 0.12rem 0 0.2rem;
+  padding: 0 0 0 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.08rem;
+}
+
+.app-shell__nav-link--child {
+  padding: 0.42rem 0.75rem;
+  font-size: 0.78rem;
+  font-weight: 550;
+}
+
 .app-shell__backdrop {
   display: none;
 }

@@ -3,6 +3,9 @@ export type PageId =
   | 'organizations'
   | 'users'
   | 'roles'
+  | 'ai-workflow'
+  | 'coordinate-generate'
+  | 'route-generate'
   | 'properties'
   | 'property-form'
   | 'property-detail'
@@ -44,6 +47,7 @@ export type PageId =
 export type NavItem = {
   id: PageId
   label: string
+  children?: NavItem[]
 }
 
 export type NavGroup = {
@@ -67,6 +71,14 @@ export const navGroups: NavGroup[] = [
   {
     title: 'Properties',
     items: [
+      {
+        id: 'ai-workflow',
+        label: 'AI workflow',
+        children: [
+          { id: 'coordinate-generate', label: 'Coordinate Generate' },
+          { id: 'route-generate', label: 'Route Generate' },
+        ],
+      },
       { id: 'properties', label: 'Complexes' },
       { id: 'buildings', label: 'Buildings' },
       { id: 'floors', label: 'Floors' },
@@ -131,9 +143,13 @@ export const navGroups: NavGroup[] = [
   },
 ]
 
+function flattenNavItems(items: NavItem[]): NavItem[] {
+  return items.flatMap((item) => [item, ...(item.children ? flattenNavItems(item.children) : [])])
+}
+
 export const pageTitles: Record<PageId, string> = {
   ...(Object.fromEntries(
-    navGroups.flatMap((group) => group.items.map((item) => [item.id, item.label])),
+    navGroups.flatMap((group) => flattenNavItems(group.items).map((item) => [item.id, item.label])),
   ) as Record<PageId, string>),
   'property-form': 'Complexes',
   'property-detail': 'Complexes',

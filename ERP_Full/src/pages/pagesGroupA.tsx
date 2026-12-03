@@ -35,6 +35,7 @@ import './pages.css'
 
 export type PageProps = { onNavigate?: (page: PageId) => void }
 export { ComplexesPage, PropertiesPage, BuildingsPage, FloorsPage, LocationsPage } from './propertyHierarchy'
+export { AiWorkflowPage, CoordinateGeneratePage, RouteGeneratePage } from './AiWorkflowPage'
 type Tone = 'ok' | 'warn' | 'danger' | 'info' | 'neutral'
 
 /** Firestore writes are fire-and-forget; the provider surfaces failures in the app shell. */

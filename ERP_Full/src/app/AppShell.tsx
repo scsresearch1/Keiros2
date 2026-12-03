@@ -23,7 +23,9 @@ import {
   SystemHealthPage,
 } from '../pages/pagesGroupC'
 import {
+  AiWorkflowPage,
   ApprovalQueuePage,
+  CoordinateGeneratePage,
   BuildingsPage,
   CoordinateReviewPage,
   CorrectionRequestsPage,
@@ -38,6 +40,7 @@ import {
   OrganizationsPage,
   PropertiesPage,
   RolesPage,
+  RouteGeneratePage,
   UsersPage,
 } from '../pages/pagesGroupA'
 import {
@@ -84,6 +87,7 @@ export function AppShell({ email, onSignOut, onSessionExpired }: AppShellProps) 
   const [page, setPage] = useState<PageId>(() => readStoredPage())
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
+  const [collapsedParents, setCollapsedParents] = useState<Record<string, boolean>>({})
   const [confirmOut, setConfirmOut] = useState(false)
 
   useEffect(() => {
@@ -119,6 +123,12 @@ export function AppShell({ email, onSignOut, onSessionExpired }: AppShellProps) 
         return <UsersPage />
       case 'roles':
         return <RolesPage />
+      case 'ai-workflow':
+        return <AiWorkflowPage />
+      case 'coordinate-generate':
+        return <CoordinateGeneratePage />
+      case 'route-generate':
+        return <RouteGeneratePage />
       case 'properties':
       case 'property-form':
       case 'property-detail':
@@ -240,17 +250,65 @@ export function AppShell({ email, onSignOut, onSessionExpired }: AppShellProps) 
                   <ul className="app-shell__nav-list">
                     {group.items.map((item) => {
                       const ItemIcon = pageIcons[item.id]
+                      const childIds = item.children?.map((child) => child.id) ?? []
+                      const childOpen =
+                        childIds.includes(page) || !(collapsedParents[item.id] ?? false)
                       return (
                         <li key={item.id}>
-                          <button
-                            type="button"
-                            className={`app-shell__nav-link${page === item.id ? ' app-shell__nav-link--active' : ''}`}
-                            onClick={() => navigate(item.id)}
-                            aria-current={page === item.id ? 'page' : undefined}
-                          >
-                            <Icon icon={ItemIcon} size={16} className="app-shell__nav-link-icon" />
-                            <span>{item.label}</span>
-                          </button>
+                          {item.children?.length ? (
+                            <>
+                              <button
+                                type="button"
+                                className={`app-shell__nav-link${page === item.id || childIds.includes(page) ? ' app-shell__nav-link--active' : ''}`}
+                                onClick={() =>
+                                  setCollapsedParents((prev) => ({
+                                    ...prev,
+                                    [item.id]: !(prev[item.id] ?? false),
+                                  }))
+                                }
+                                aria-expanded={childOpen}
+                              >
+                                <Icon icon={ItemIcon} size={16} className="app-shell__nav-link-icon" />
+                                <span>{item.label}</span>
+                                <span
+                                  className={`app-shell__chevron${childOpen ? '' : ' app-shell__chevron--collapsed'}`}
+                                  aria-hidden
+                                >
+                                  ▾
+                                </span>
+                              </button>
+                              {childOpen ? (
+                                <ul className="app-shell__nav-sublist">
+                                  {item.children.map((child) => {
+                                    const ChildIcon = pageIcons[child.id]
+                                    return (
+                                      <li key={child.id}>
+                                        <button
+                                          type="button"
+                                          className={`app-shell__nav-link app-shell__nav-link--child${page === child.id ? ' app-shell__nav-link--active' : ''}`}
+                                          onClick={() => navigate(child.id)}
+                                          aria-current={page === child.id ? 'page' : undefined}
+                                        >
+                                          <Icon icon={ChildIcon} size={15} className="app-shell__nav-link-icon" />
+                                          <span>{child.label}</span>
+                                        </button>
+                                      </li>
+                                    )
+                                  })}
+                                </ul>
+                              ) : null}
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className={`app-shell__nav-link${page === item.id ? ' app-shell__nav-link--active' : ''}`}
+                              onClick={() => navigate(item.id)}
+                              aria-current={page === item.id ? 'page' : undefined}
+                            >
+                              <Icon icon={ItemIcon} size={16} className="app-shell__nav-link-icon" />
+                              <span>{item.label}</span>
+                            </button>
+                          )}
                         </li>
                       )
                     })}
