@@ -253,6 +253,7 @@ export function applyKeriosaImport(ctx: ConfirmKeriosaContext, choices: ConfirmK
   if (!org) throw new Error('No organization available for new property records.')
 
   let complex: Complex
+  let complexTouched = false
   if (choices.complexId === 'new') {
     complex = {
       id: `cpx-${Date.now()}`,
@@ -266,10 +267,17 @@ export function applyKeriosaImport(ctx: ConfirmKeriosaContext, choices: ConfirmK
       readiness: 0,
       address: imp.proposed.physicalAddress,
     }
+    complexTouched = true
   } else {
     const found = ctx.complexes.find((c) => c.id === choices.complexId)
     if (!found) throw new Error('Selected complex not found.')
-    complex = found
+    // Allow reassignment: org is always choosable in review, even for existing complexes.
+    if (found.organizationId !== org.id || found.organizationName !== org.name) {
+      complex = { ...found, organizationId: org.id, organizationName: org.name }
+      complexTouched = true
+    } else {
+      complex = found
+    }
   }
 
   let building: Building
@@ -331,22 +339,21 @@ export function applyKeriosaImport(ctx: ConfirmKeriosaContext, choices: ConfirmK
     elevation: imp.proposed.elevation,
   }
 
-  const siteProperty =
-    choices.complexId === 'new'
-      ? {
-          id: complex.id,
-          kind: 'complex' as const,
-          name: complex.name,
-          city: complex.city,
-          organizationId: complex.organizationId,
-          organizationName: complex.organizationName,
-          status: complex.status,
-          complexId: complex.id,
-          buildingId: null,
-          readiness: complex.readiness,
-          address: complex.address,
-        }
-      : undefined
+  const siteProperty = complexTouched
+    ? {
+        id: complex.id,
+        kind: 'complex' as const,
+        name: complex.name,
+        city: complex.city,
+        organizationId: complex.organizationId,
+        organizationName: complex.organizationName,
+        status: complex.status,
+        complexId: complex.id,
+        buildingId: null,
+        readiness: complex.readiness,
+        address: complex.address,
+      }
+    : undefined
 
   const updatedImport: KeriosaImport = {
     ...imp,

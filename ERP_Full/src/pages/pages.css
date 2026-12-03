@@ -466,6 +466,39 @@ button.k-map-pin.is-selected {
   color: var(--text-secondary);
 }
 
+.k-coords-cell--edit {
+  white-space: normal;
+  min-width: 12rem;
+}
+
+.k-coords-input {
+  width: 100%;
+  min-width: 14rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: #fff;
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 0.78rem;
+  color: var(--text);
+}
+
+.k-coords-input:focus {
+  outline: none;
+  border-color: var(--keiros-blue-bright);
+  box-shadow: 0 0 0 3px var(--keiros-blue-soft);
+}
+
+.k-coords-elev {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.k-coords-hint {
+  font-size: 0.72rem;
+  color: var(--status-danger, #b91c1c);
+}
+
 .k-maps-link {
   color: var(--text-primary);
   font-size: 0.74rem;

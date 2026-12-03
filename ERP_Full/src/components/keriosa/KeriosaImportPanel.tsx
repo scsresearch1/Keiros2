@@ -45,6 +45,22 @@ function hasValidCoords(latitude: number, longitude: number) {
   return Number.isFinite(latitude) && Number.isFinite(longitude) && !(latitude === 0 && longitude === 0)
 }
 
+function formatCoordPair(latitude: number, longitude: number) {
+  return `${latitude}, ${longitude}`
+}
+
+/** Accept pasted "lat, lng" (comma/semicolon/space separated). */
+function parseLatLng(text: string): { latitude: number; longitude: number } | null {
+  const cleaned = text.trim().replace(/°/g, '')
+  const match = cleaned.match(/^([+-]?\d+(?:\.\d+)?)\s*[,;\s]\s*([+-]?\d+(?:\.\d+)?)\s*$/)
+  if (!match) return null
+  const latitude = Number(match[1])
+  const longitude = Number(match[2])
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null
+  if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null
+  return { latitude, longitude }
+}
+
 function coordKey(row: KeriosaImport) {
   const { latitude, longitude } = row.proposed
   if (!hasValidCoords(latitude, longitude)) return ''
@@ -83,6 +99,60 @@ function CoordsWithMapsLink({
       >
         View on Google Maps <span aria-hidden>↗</span>
       </a>
+    </span>
+  )
+}
+
+function EditableCoords({
+  value,
+  onChange,
+  elevation,
+}: {
+  value: string
+  onChange: (next: string) => void
+  elevation?: number | string
+}) {
+  const parsed = parseLatLng(value)
+  const elev =
+    elevation !== undefined && elevation !== '' && Number.isFinite(Number(elevation))
+      ? `${elevation} m`
+      : ''
+  return (
+    <span className="k-coords-cell k-coords-cell--edit">
+      <input
+        className="k-coords-input"
+        type="text"
+        inputMode="decimal"
+        spellCheck={false}
+        aria-label="Latitude, Longitude"
+        placeholder="Latitude, Longitude"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onBlur={() => {
+          if (!parsed) return
+          onChange(formatCoordPair(parsed.latitude, parsed.longitude))
+        }}
+        onPaste={(e) => {
+          const pasted = e.clipboardData.getData('text')
+          const fromPaste = parseLatLng(pasted)
+          if (!fromPaste) return
+          e.preventDefault()
+          onChange(formatCoordPair(fromPaste.latitude, fromPaste.longitude))
+        }}
+      />
+      {elev ? <span className="k-coords-elev">{elev}</span> : null}
+      {parsed ? (
+        <a
+          className="k-maps-link"
+          href={googleMapsUrl(parsed.latitude, parsed.longitude)}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          View on Google Maps <span aria-hidden>↗</span>
+        </a>
+      ) : value.trim() ? (
+        <span className="k-coords-hint">Use Latitude, Longitude</span>
+      ) : null}
     </span>
   )
 }
@@ -262,6 +332,7 @@ export function KeriosaImportPanel() {
   const [buildingName, setBuildingName] = useState('')
   const [floorLabel, setFloorLabel] = useState('')
   const [unitName, setUnitName] = useState('')
+  const [coordText, setCoordText] = useState('')
   const [locationType, setLocationType] = useState<LocationType>('Unit')
   const [mapped, setMapped] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
@@ -342,14 +413,23 @@ export function KeriosaImportPanel() {
 
   function openReview(row: KeriosaImport) {
     setReviewId(row.id)
-    setComplexChoice(row.matchComplexId ?? 'new')
+    const matchedComplexId = row.matchComplexId ?? 'new'
+    setComplexChoice(matchedComplexId)
     setBuildingChoice(row.matchBuildingId ?? 'new')
     setFloorChoice(row.matchFloorId ?? 'new')
-    setOrganizationId(data.organizations.find((o) => o.status === 'Active')?.id ?? data.organizations[0]?.id ?? '')
+    const matchedComplex =
+      matchedComplexId !== 'new' ? data.complexes.find((c) => c.id === matchedComplexId) : undefined
+    setOrganizationId(
+      matchedComplex?.organizationId ||
+        data.organizations.find((o) => o.status === 'Active')?.id ||
+        data.organizations[0]?.id ||
+        '',
+    )
     setComplexName(row.proposed.complexName)
     setBuildingName(row.proposed.buildingName)
     setFloorLabel(row.proposed.floorLabel)
     setUnitName(row.proposed.unitName)
+    setCoordText(formatCoordPair(row.proposed.latitude, row.proposed.longitude))
     setLocationType(row.proposed.locationType)
     const linked = row.resolvedLocationId
       ? data.locations.find((l) => l.id === row.resolvedLocationId)
@@ -359,6 +439,7 @@ export function KeriosaImportPanel() {
   }
 
   function withRenamedProposed(row: KeriosaImport): KeriosaImport {
+    const coords = parseLatLng(coordText)
     return {
       ...row,
       proposed: {
@@ -368,6 +449,9 @@ export function KeriosaImportPanel() {
         floorLabel: floorLabel.trim() || row.proposed.floorLabel,
         unitName: unitName.trim() || row.proposed.unitName,
         locationType,
+        ...(coords
+          ? { latitude: coords.latitude, longitude: coords.longitude }
+          : {}),
       },
       matchComplexId: complexChoice === 'new' ? null : complexChoice,
       matchBuildingId: buildingChoice === 'new' ? null : buildingChoice,
@@ -408,6 +492,11 @@ export function KeriosaImportPanel() {
       return
     }
 
+    const coords = parseLatLng(coordText)
+    if (!coords) {
+      setNotice('Enter valid coordinates as Latitude, Longitude.')
+      return
+    }
     const renamedUnit = unitName.trim() || location.name
     const nextLocation = {
       ...location,
@@ -421,6 +510,8 @@ export function KeriosaImportPanel() {
       complexId: floor.complexId,
       complexName: floor.complexName,
       propertyId: floor.propertyId,
+      latitude: coords.latitude,
+      longitude: coords.longitude,
     }
 
     if (complex && complexChoice !== 'new' && complexName.trim() && complexName.trim() !== complex.name) {
@@ -566,6 +657,14 @@ export function KeriosaImportPanel() {
               await upsert('siteProperties', result.siteProperty)
             }
             await upsert('complexes', result.complex)
+          } else if (result.siteProperty) {
+            complexes = complexes.map((c) => (c.id === result.complex.id ? result.complex : c))
+            siteProperties = [
+              ...siteProperties.filter((s) => s.id !== result.siteProperty!.id),
+              result.siteProperty as SiteProperty,
+            ]
+            await upsert('complexes', result.complex)
+            await upsert('siteProperties', result.siteProperty)
           }
           if (choices.buildingId === 'new') {
             buildings = [...buildings, result.building]
@@ -610,6 +709,10 @@ export function KeriosaImportPanel() {
       return
     }
     if (!confirmed) return
+    if (!parseLatLng(coordText)) {
+      setNotice('Enter valid coordinates as Latitude, Longitude before confirming.')
+      return
+    }
     const importRow = withRenamedProposed(review)
     const choices: ConfirmKeriosaChoices = {
       complexId: complexChoice as string | 'new',
@@ -632,7 +735,7 @@ export function KeriosaImportPanel() {
       choices,
     )
 
-    if (choices.complexId === 'new') {
+    if (choices.complexId === 'new' || result.siteProperty) {
       await upsert('complexes', result.complex)
       if (result.siteProperty) await upsert('siteProperties', result.siteProperty)
     }
@@ -968,9 +1071,9 @@ export function KeriosaImportPanel() {
                     </dd>
                     <dt>Coordinates</dt>
                     <dd>
-                      <CoordsWithMapsLink
-                        latitude={review.proposed.latitude}
-                        longitude={review.proposed.longitude}
+                      <EditableCoords
+                        value={coordText}
+                        onChange={setCoordText}
                         elevation={review.proposed.elevation}
                       />
                     </dd>
@@ -980,11 +1083,10 @@ export function KeriosaImportPanel() {
                   <h3>ERP (target)</h3>
                   <FormGrid>
                     {!editingConfirmed ? (
-                      <Field label="Organization (new complex)">
+                      <Field label="Organization">
                         <select
                           value={organizationId}
                           onChange={(e) => setOrganizationId(e.target.value)}
-                          disabled={complexChoice !== 'new'}
                         >
                           {data.organizations.map((o) => (
                             <option key={o.id} value={o.id}>
@@ -1010,10 +1112,17 @@ export function KeriosaImportPanel() {
                             if (firstBuilding) setBuildingName(firstBuilding.name)
                             if (firstFloor) setFloorLabel(firstFloor.label)
                             const cpx = data.complexes.find((c) => c.id === next)
-                            if (cpx) setComplexName(cpx.name)
+                            if (cpx) {
+                              setComplexName(cpx.name)
+                              setOrganizationId(cpx.organizationId)
+                            }
                           } else {
                             setBuildingChoice('new')
                             setFloorChoice('new')
+                            if (next !== 'new') {
+                              const cpx = data.complexes.find((c) => c.id === next)
+                              if (cpx?.organizationId) setOrganizationId(cpx.organizationId)
+                            }
                           }
                         }}
                       >
