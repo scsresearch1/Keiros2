@@ -189,29 +189,8 @@ export async function rerouteFromLiveFix(
       }
     }
 
-    const storedDrive = insideRouteLatLngs(result)
-    const driveHandoff =
-      storedDrive.length > 1 && result.insideRoute?.handoff
-        ? result.insideRoute.outside
-          ? {
-              latitude: result.insideRoute.handoff.latitude,
-              longitude: result.insideRoute.handoff.longitude,
-            }
-          : (() => {
-              const fromLit = toLit(fix)
-              let best = storedDrive[0]
-              let bestD = Infinity
-              for (const point of storedDrive) {
-                const d = metersBetween(fromLit, point)
-                if (d < bestD) {
-                  bestD = d
-                  best = point
-                }
-              }
-              return { latitude: best.lat, longitude: best.lng }
-            })()
-        : dest
-    const driveTarget: LatLng = parking ?? driveHandoff
+    // Driving stays on Google roads through the complex. Firebase points are for walking only.
+    const driveTarget: LatLng = parking ?? dest
     const fromLit = toLit(fix)
     const toLitDrive = toLit(driveTarget)
     // Google roads first, OSRM driving if Google fails or returns a chord.

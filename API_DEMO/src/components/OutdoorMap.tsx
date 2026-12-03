@@ -1180,6 +1180,33 @@ export function OutdoorMap({
 
         // Prefer server walk only when it already looks like a Google/pedestrian path.
         // OSRM/server stubs often sit in drive aisles — re-route client-side (Google first).
+        if (leg.mode === 'WALK' && storedPath.length > 1) {
+          const gate = storedPath[0]
+          const outside = metersBetween(leg.from, gate) > 55
+          let approach: google.maps.LatLngLiteral[] = []
+          if (outside) {
+            try {
+              const ped = await fetchPedestrianRoute(leg.from, gate)
+              if (session !== routeSessionRef.current) return
+              if (ped.path.length > 1) approach = ped.path
+            } catch {
+              /* saved points still draw */
+            }
+          }
+          const path = !outside
+            ? remainingInsidePath(leg.from, storedPath)
+            : approach.length > 1
+              ? [...approach.slice(0, -1), ...storedPath]
+              : storedPath
+          if (path.length > 1) {
+            corridorWalk.push(...path)
+            drawPath(path, path[0], path[path.length - 1], 'walk-dots', 22)
+            sources.add(outside ? 'google-osrm-to-gate+firebase' : 'firebase-inside')
+          }
+          storedPainted = true
+          lastMileDone = true
+          return
+        }
         if (leg.mode === 'WALK') {
           const existing = geoJsonToLatLngs(result.walk?.geometry?.coordinates)
           const provider = String(result.walk?.provider || '')

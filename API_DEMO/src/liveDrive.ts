@@ -568,10 +568,26 @@ export async function withLiveDrive(
     travelMode?: 'walk' | 'drive'
   },
 ): Promise<NavigateResult> {
-  const entrance = {
-    latitude: result.entrance?.latitude ?? result.destination.latitude,
-    longitude: result.entrance?.longitude ?? result.destination.longitude,
-  }
+  const storedStops = (result.insideRoute?.stops ?? []).filter(
+    (stop) => Number.isFinite(stop.latitude) && Number.isFinite(stop.longitude),
+  )
+  const nearStored = storedStops.some(
+    (stop) => meters(origin, { latitude: stop.latitude, longitude: stop.longitude }) <= 55,
+  )
+  const gate = result.insideRoute?.handoff
+  const useGate =
+    storedStops.length > 1 &&
+    !nearStored &&
+    result.insideRoute?.outside !== false &&
+    gate &&
+    Number.isFinite(gate.latitude) &&
+    Number.isFinite(gate.longitude)
+  const entrance = useGate
+    ? { latitude: gate.latitude, longitude: gate.longitude }
+    : {
+        latitude: result.entrance?.latitude ?? result.destination.latitude,
+        longitude: result.entrance?.longitude ?? result.destination.longitude,
+      }
   const toEntrance = meters(origin, entrance)
   const startMode = options?.startMode ?? 'live'
   const preferDrive = options?.travelMode === 'drive'
@@ -665,7 +681,42 @@ export async function withLiveDrive(
     let walkSteps: JourneyStep[] = []
     let walkGeom: [number, number][] = [[origin.longitude, origin.latitude]]
     let walkDistance = Math.round(toEntrance)
-    if (toEntrance <= AT_ENTRANCE_M) {
+    if (storedStops.length > 1 && (nearStored || result.insideRoute?.outside === false)) {
+      let start = 0
+      let best = Infinity
+      storedStops.forEach((stop, index) => {
+        const d = meters(origin, { latitude: stop.latitude, longitude: stop.longitude })
+        if (d < best) {
+          best = d
+          start = index
+        }
+      })
+      const rest = storedStops.slice(start)
+      const chain = rest.length > 1 ? rest : storedStops.slice(-2)
+      walkGeom = chain.map((stop) => [stop.longitude, stop.latitude] as [number, number])
+      walkDistance = 0
+      for (let i = 1; i < chain.length; i += 1) {
+        walkDistance += meters(
+          { latitude: chain[i - 1].latitude, longitude: chain[i - 1].longitude },
+          { latitude: chain[i].latitude, longitude: chain[i].longitude },
+        )
+      }
+      walkDistance = Math.round(walkDistance)
+      walkSteps = chain.map((stop, index) => ({
+        id: `stored-${index}`,
+        phase: 'walk' as const,
+        index,
+        instruction: index === chain.length - 1 ? `Arrive at ${stop.name}` : `Continue to ${stop.name}`,
+        latitude: stop.latitude,
+        longitude: stop.longitude,
+        distanceM: index === 0 ? 0 : Math.round(meters(
+          { latitude: chain[index - 1].latitude, longitude: chain[index - 1].longitude },
+          { latitude: stop.latitude, longitude: stop.longitude },
+        )),
+        durationSec: 0,
+        geometry: walkGeom.slice(0, index + 1),
+      }))
+    } else if (toEntrance <= AT_ENTRANCE_M) {
       walkSteps = [
         {
           id: 'wlk-0',

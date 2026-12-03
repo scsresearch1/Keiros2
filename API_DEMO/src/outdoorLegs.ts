@@ -119,19 +119,12 @@ export function resolveOutdoorLegs(result: NavigateResult): OutdoorPlan {
     result.entrance &&
       ((result.map3d?.routeStops?.length ?? 0) > 1 || metersBetween(entrance, unit) > 8),
   )
-  // Stored inside path: Google/OSM stops at the handoff. The door is the stored points.
+  // Saved complex path. Walking uses it after the gate. Driving stays on Google to the unit.
   const handoff = result.insideRoute?.handoff
   const handoffLit =
     handoff && Number.isFinite(handoff.latitude) && Number.isFinite(handoff.longitude)
       ? lit(handoff.latitude, handoff.longitude)
       : null
-  const outdoorEnd = handoffLit
-    ? result.insideRoute?.outside
-      ? handoffLit
-      : corridorFrom
-    : unit
-
-  const toEntranceM = Math.round(metersBetween(corridorFrom, outdoorEnd))
   const parking = isRealParkingStop(result, sessionOrigin)
   const viaParking = Boolean(parking)
   // Live GPS mode is exclusive: walk → footpaths only; drive → roads/driveways only.
@@ -154,6 +147,16 @@ export function resolveOutdoorLegs(result: NavigateResult): OutdoorPlan {
         /on-site walk|OSRM foot|pedestrian|street network/i.test(
           String(result.walk?.provider || ''),
         )))
+
+  const walkingNow = liveWalking || walkOnlyTrip
+  // Walk stops at the complex gate. Drive continues on Google roads inside the complex.
+  const outdoorEnd =
+    walkingNow && handoffLit
+      ? result.insideRoute?.outside
+        ? handoffLit
+        : corridorFrom
+      : unit
+  const toEntranceM = Math.round(metersBetween(corridorFrom, outdoorEnd))
 
   const waypoints: OutdoorWaypoint[] = []
   if (parking && !liveWalking && !walkOnlyTrip) {

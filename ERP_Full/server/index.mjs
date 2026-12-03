@@ -548,8 +548,9 @@ app.post('/api/v1/navigate', (req, res) =>
       (indoor.stops?.length ?? 0) > 1 ||
       (entry?.id && unit?.id && entry.id !== unit.id) ||
       String(unit.floorLabel || '').toUpperCase() !== 'L01'
-    // A stored inside path keeps Google/OSM on the approach. The door is reached on the stored points.
-    const routeTarget = viaParking || insideRoute
+    // Drive stays on Google all the way to the unit, including roads inside the complex.
+    // Walking switches to the stored Firebase points at the gate (insideRoute.handoff).
+    const routeTarget = viaParking
       ? {
           latitude: entrancePoint.latitude,
           longitude: entrancePoint.longitude,
@@ -679,7 +680,7 @@ app.post('/api/v1/navigate', (req, res) =>
     }
     if (insideRoute) {
       outdoorNote = insideRoute.outside
-        ? `Google and OpenStreetMap to ${insideRoute.handoff.name}. Then follow the stored path to ${unit.name}.`
+        ? `Google and OpenStreetMap to ${insideRoute.handoff.name}. Walk the saved points from there to ${unit.name}.`
         : `Follow the stored path to ${unit.name}.`
     }
     const weather = await weatherPromise

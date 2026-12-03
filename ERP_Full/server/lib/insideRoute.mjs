@@ -27,30 +27,76 @@ function hasCoords(loc) {
   )
 }
 
+function pointToken(value) {
+  const text = norm(value)
+  const hit = text.match(/\b([SD]\d+)\b/)
+  return hit ? hit[1] : text
+}
+
+function samePoint(loc, raw) {
+  const code = norm(raw)
+  if (!code || !loc) return false
+  const token = pointToken(raw)
+  const name = norm(loc.name)
+  const locCode = norm(loc.code)
+  if (name === code || locCode === code) return true
+  if (loc.id && norm(loc.id) === code) return true
+  if (token && (pointToken(loc.name) === token || pointToken(loc.code) === token)) return true
+  return false
+}
+
+function samePlace(route, complexId) {
+  const want = norm(complexId)
+  if (!want) return false
+  return norm(route?.complexId) === want || norm(route?.propertyId) === want
+}
+
 export function pickStoredRoute(routes, unit, complexId, buildingId) {
-  const names = new Set([norm(unit?.name), norm(unit?.code)].filter(Boolean))
+  const names = new Set(
+    [norm(unit?.name), norm(unit?.code), pointToken(unit?.name), pointToken(unit?.code)].filter(Boolean),
+  )
   const active = (routes || []).filter(
-    (route) => route?.status === 'Active' && Array.isArray(route.nodeNames) && route.nodeNames.length >= 2,
+    (route) =>
+      norm(route?.status) === 'ACTIVE' &&
+      Array.isArray(route.nodeNames) &&
+      route.nodeNames.length >= 2,
   )
   const hits = active.filter((route) => {
-    const last = norm(route.nodeNames[route.nodeNames.length - 1])
-    const dest = norm(route.destinationName)
-    const nameHit = names.has(last) || names.has(dest) || route.toLocationId === unit?.id
+    const lastRaw = route.nodeNames[route.nodeNames.length - 1]
+    const last = norm(lastRaw)
+    const dest = norm(route.destinationName || route.name)
+    const nameHit =
+      names.has(last) ||
+      names.has(pointToken(lastRaw)) ||
+      names.has(dest) ||
+      names.has(pointToken(dest)) ||
+      route.toLocationId === unit?.id
     if (!nameHit) return false
-    if (route.scope === 'apartment') return Boolean(buildingId) && route.buildingId === buildingId
-    if (route.scope === 'complex') return Boolean(complexId) && route.complexId === complexId
-    return route.complexId === complexId
+    const scope = norm(route.scope)
+    if (scope === 'APARTMENT') {
+      if (buildingId && route.buildingId === buildingId) return true
+      return samePlace(route, complexId)
+    }
+    if (scope === 'COMPLEX') return samePlace(route, complexId)
+    return samePlace(route, complexId)
   })
-  return hits.find((route) => route.scope === 'apartment') || hits.find((route) => route.scope === 'complex') || null
+  return (
+    hits.find((route) => norm(route.scope) === 'APARTMENT' && route.buildingId === buildingId) ||
+    hits.find((route) => norm(route.scope) === 'COMPLEX') ||
+    hits[0] ||
+    null
+  )
 }
 
 export function resolveStoredStops(nodeNames, locations, complexId) {
-  const pool = (locations || []).filter((loc) => !complexId || loc.complexId === complexId)
+  const pool = (locations || []).filter(
+    (loc) => !complexId || loc.complexId === complexId || loc.propertyId === complexId,
+  )
   const stops = []
   for (const raw of nodeNames || []) {
-    const code = norm(raw)
-    const hit = pool.find((loc) => norm(loc.name) === code && hasCoords(loc))
+    const hit = pool.find((loc) => samePoint(loc, raw) && hasCoords(loc))
     if (!hit) return null
+    if (stops[stops.length - 1]?.id === hit.id) continue
     stops.push(hit)
   }
   return stops.length >= 2 ? stops : null
