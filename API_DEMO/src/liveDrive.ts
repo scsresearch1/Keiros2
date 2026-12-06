@@ -1,5 +1,5 @@
 import { stitchOutdoorWithIndoor, type JourneyStep, type NavigateResult } from './api'
-import { snapWalkOntoSidewalk } from './outdoorLegs'
+import { lineOutsideThenSaved, walkFromNearestMappedPoint } from './outdoorLegs'
 
 type LatLng = { latitude: number; longitude: number }
 
@@ -684,7 +684,7 @@ export async function withLiveDrive(
     let walkDistance = Math.round(toEntrance)
     const snappedWalk =
       storedStops.length > 1
-        ? snapWalkOntoSidewalk(
+        ? walkFromNearestMappedPoint(
             { lat: origin.latitude, lng: origin.longitude },
             storedStops.map((stop) => ({ lat: stop.latitude, lng: stop.longitude })),
           )
@@ -778,6 +778,28 @@ export async function withLiveDrive(
         }
       }
     }
+    let joinedSidewalk = false
+    if (!snappedWalk && storedStops.length > 1 && walkGeom.length > 1) {
+      const approach = walkGeom.map(([lng, lat]) => ({ lat, lng }))
+      const storedLits = storedStops.map((stop) => ({ lat: stop.latitude, lng: stop.longitude }))
+      const joined = lineOutsideThenSaved(
+        { lat: origin.latitude, lng: origin.longitude },
+        approach,
+        storedLits,
+      )
+      if (joined) {
+        joinedSidewalk = true
+        walkGeom = joined.map((point) => [point.lng, point.lat] as [number, number])
+        walkDistance = 0
+        for (let i = 1; i < joined.length; i += 1) {
+          walkDistance += meters(
+            { latitude: joined[i - 1].lat, longitude: joined[i - 1].lng },
+            { latitude: joined[i].lat, longitude: joined[i].lng },
+          )
+        }
+        walkDistance = Math.round(walkDistance)
+      }
+    }
     const steps = stitchOutdoorWithIndoor(
       walkSteps.map((step, index) => ({ ...step, index, phase: 'walk' as const })),
       result.journey.steps,
@@ -819,7 +841,7 @@ export async function withLiveDrive(
         },
       },
       walk: {
-        provider: snappedWalk
+        provider: snappedWalk || joinedSidewalk
           ? 'stored-inside-route'
           : walkGeom.length > 2
             ? 'OSRM street network (on-site walk)'

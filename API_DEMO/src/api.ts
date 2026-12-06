@@ -46,6 +46,7 @@ export type JourneyStep = {
   indoorKind?: IndoorKind
   title?: string
   instruction: string
+  maneuver?: string
   roadName?: string | null
   distanceM?: number
   durationSec?: number | null
@@ -281,6 +282,65 @@ export async function fetchHierarchy(apiKey: string) {
   return parse<Hierarchy & { requestId: string }>(res)
 }
 
+/** S118 / S218: floor digit + stair column. S18 is the sidewalk at the stair. */
+function stairLanding(name: string) {
+  const hit = String(name || '')
+    .toUpperCase()
+    .match(/\bS(\d)(\d{2})\b/)
+  if (!hit) return null
+  return { floor: Number(hit[1]), column: hit[2] }
+}
+
+function stepCode(step: JourneyStep) {
+  if (step.stopName && /\bS\d+\b/i.test(step.stopName)) return step.stopName
+  const fromLine = String(step.instruction || '').match(/\b(S\d+)\b/i)
+  return fromLine ? fromLine[1] : step.stopName || ''
+}
+
+/** Saved paths say "Continue to S118". Stair landings should say to use the stairs. */
+function withStairCues(steps: JourneyStep[]) {
+  const next = steps.map((step) => ({ ...step }))
+  const groups = new Map<string, number[]>()
+  next.forEach((step, index) => {
+    if (step.phase !== 'indoor') return
+    const key = step.indoorKind || 'enter'
+    const list = groups.get(key) ?? []
+    list.push(index)
+    groups.set(key, list)
+  })
+  for (const indexes of groups.values()) {
+    indexes.forEach((index, pos) => {
+      if (pos === 0 || pos === indexes.length - 1) return
+      const step = next[index]
+      const prev = next[indexes[pos - 1]]
+      const following = next[indexes[pos + 1]]
+      const here = stairLanding(stepCode(step))
+      const prevStair = stairLanding(stepCode(prev))
+      const nextStair = stairLanding(stepCode(following))
+      if (here) {
+        if (!prevStair || prevStair.column !== here.column) {
+          step.instruction = 'Take the stairs'
+        } else if (here.floor > prevStair.floor) {
+          step.instruction = 'Continue up the stairs'
+        } else if (here.floor < prevStair.floor) {
+          step.instruction = 'Continue down the stairs'
+        } else {
+          step.instruction = 'Continue on the stairs'
+        }
+        step.maneuver = 'stairs'
+        step.title = 'Inside · Stairs'
+        return
+      }
+      if (nextStair) {
+        step.instruction = 'Continue to the stairs'
+        step.maneuver = 'stairs'
+        step.title = 'Inside · Stairs'
+      }
+    })
+  }
+  return next
+}
+
 export async function navigate(
   apiKey: string,
   body: {
@@ -314,10 +374,12 @@ export async function navigate(
   const parking = raw.parking ?? (raw.outdoor as { parking?: NavigateResult['parking'] } | undefined)?.parking
   const entrance =
     raw.entrance ?? (raw.outdoor as { entrance?: NavigateResult['entrance'] } | undefined)?.entrance
-  const steps = (raw.journey?.steps ?? []).map((step) =>
-    step.phase === 'indoor' && !step.indoorKind
-      ? ({ ...step, indoorKind: 'enter' as const })
-      : step,
+  const steps = withStairCues(
+    (raw.journey?.steps ?? []).map((step) =>
+      step.phase === 'indoor' && !step.indoorKind
+        ? ({ ...step, indoorKind: 'enter' as const })
+        : step,
+    ),
   )
   const result = {
     ...raw,

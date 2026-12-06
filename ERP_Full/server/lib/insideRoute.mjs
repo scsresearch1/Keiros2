@@ -88,6 +88,87 @@ export function pickStoredRoute(routes, unit, complexId, buildingId) {
   )
 }
 
+function sidewalkNumber(loc) {
+  const text = `${loc?.code || ''} ${loc?.name || ''}`
+  const hit = text.match(/\bS(\d+)\b/i)
+  return hit ? Number(hit[1]) : null
+}
+
+function isSidewalkLocation(loc, buildingName) {
+  if (/^sidewalks?$/i.test(String(buildingName || '').trim())) return true
+  if (norm(loc?.type) === 'SIDEWALK') return true
+  return sidewalkNumber(loc) != null
+}
+
+/** Complex sidewalk route that passes the unit, when the destination name does not match a saved route. */
+export function pickSidewalkRoute(routes, locations, unit, complexId) {
+  if (!unit || !hasCoords(unit)) return null
+  const active = (routes || []).filter(
+    (route) =>
+      norm(route?.status) !== 'DISABLED' &&
+      Array.isArray(route.nodeNames) &&
+      route.nodeNames.length >= 2 &&
+      samePlace(route, complexId),
+  )
+  let best = null
+  let bestD = Infinity
+  for (const route of active) {
+    const stops = resolveStoredStops(route.nodeNames, locations, complexId)
+    if (!stops) continue
+    for (const stop of stops) {
+      const distanceM = haversineMeters(unit, stop)
+      if (distanceM < bestD) {
+        bestD = distanceM
+        best = { route, stops }
+      }
+    }
+  }
+  return best && bestD <= 90 ? best : null
+}
+
+/**
+ * Ordered sidewalk locks for this complex (S01, S02, …).
+ * The unit is added only when a lock is already beside it, so the join stays on the path.
+ */
+export function fallbackSidewalkStops(locations, buildings, complexId, unit) {
+  const buildingName = new Map((buildings || []).map((building) => [building.id, building.name]))
+  const pool = (locations || []).filter(
+    (loc) =>
+      hasCoords(loc) &&
+      (!complexId || loc.complexId === complexId || loc.propertyId === complexId) &&
+      isSidewalkLocation(loc, buildingName.get(loc.buildingId)),
+  )
+  pool.sort((a, b) => {
+    const na = sidewalkNumber(a)
+    const nb = sidewalkNumber(b)
+    if (na != null && nb != null && na !== nb) return na - nb
+    if (na != null) return -1
+    if (nb != null) return 1
+    return String(a.name || '').localeCompare(String(b.name || ''))
+  })
+  let stops = []
+  for (const loc of pool) {
+    if (stops[stops.length - 1]?.id === loc.id) continue
+    stops.push(loc)
+  }
+  if (unit && hasCoords(unit) && !stops.some((stop) => stop.id === unit.id)) {
+    let best = 0
+    let bestD = Infinity
+    for (let i = 0; i < stops.length; i += 1) {
+      const distanceM = haversineMeters(unit, stops[i])
+      if (distanceM < bestD) {
+        bestD = distanceM
+        best = i
+      }
+    }
+    if (bestD <= 30) {
+      stops = stops.slice(0, best + 1)
+      stops.push(unit)
+    }
+  }
+  return stops.length >= 2 ? stops : null
+}
+
 export function resolveStoredStops(nodeNames, locations, complexId) {
   const pool = (locations || []).filter(
     (loc) => !complexId || loc.complexId === complexId || loc.propertyId === complexId,
@@ -123,6 +204,45 @@ export function clipStoredPath(origin, stops) {
   return { stops, outside: true, handoff: stops[0] }
 }
 
+/** S118 / S218: one floor digit plus the stair column. S18 stays a sidewalk point. */
+function stairLanding(name) {
+  const hit = String(name || '')
+    .toUpperCase()
+    .match(/\bS(\d)(\d{2})\b/)
+  if (!hit) return null
+  return { floor: Number(hit[1]), column: hit[2] }
+}
+
+function stopCode(stop) {
+  return `${stop?.code || ''} ${stop?.name || ''}`
+}
+
+/** Cue for a saved point. Stair landings say to use the stairs. */
+function cueForStoredStop(stops, i) {
+  const stop = stops[i]
+  const prev = stops[i - 1]
+  const next = stops[i + 1]
+  const here = stairLanding(stopCode(stop))
+  const prevStair = prev ? stairLanding(stopCode(prev)) : null
+  const nextStair = next ? stairLanding(stopCode(next)) : null
+  if (here && i > 0 && i < stops.length - 1) {
+    if (!prevStair || prevStair.column !== here.column) {
+      return { instruction: 'Take the stairs', title: 'Inside · Stairs', maneuver: 'stairs' }
+    }
+    if (here.floor > prevStair.floor) {
+      return { instruction: 'Continue up the stairs', title: 'Inside · Stairs', maneuver: 'stairs' }
+    }
+    if (here.floor < prevStair.floor) {
+      return { instruction: 'Continue down the stairs', title: 'Inside · Stairs', maneuver: 'stairs' }
+    }
+    return { instruction: 'Continue on the stairs', title: 'Inside · Stairs', maneuver: 'stairs' }
+  }
+  if (!here && nextStair && i > 0 && i < stops.length - 1) {
+    return { instruction: 'Continue to the stairs', title: 'Inside · Stairs', maneuver: 'stairs' }
+  }
+  return null
+}
+
 export function journeyFromStops(stops) {
   let distanceM = 0
   for (let i = 1; i < stops.length; i += 1) distanceM += haversineMeters(stops[i - 1], stops[i])
@@ -136,16 +256,20 @@ export function journeyFromStops(stops) {
     walkMinutes,
     floorChanges,
     entry: stops[0],
-    cues: stops.map((stop, i) => ({
-      instruction:
-        i === 0
-          ? `Follow the complex path from ${stop.name}`
-          : i === stops.length - 1
-            ? `Arrive at ${stop.name}`
-            : `Continue to ${stop.name}`,
-      title: `Inside · ${stop.name}`,
-      maneuver: i === stops.length - 1 ? 'arrive' : 'straight',
-      distanceM: i === 0 ? 0 : Math.round(haversineMeters(stops[i - 1], stop)),
-    })),
+    cues: stops.map((stop, i) => {
+      const stair = cueForStoredStop(stops, i)
+      return {
+        instruction: stair
+          ? stair.instruction
+          : i === 0
+            ? `Follow the complex path from ${stop.name}`
+            : i === stops.length - 1
+              ? `Arrive at ${stop.name}`
+              : `Continue to ${stop.name}`,
+        title: stair?.title || `Inside · ${stop.name}`,
+        maneuver: stair?.maneuver || (i === stops.length - 1 ? 'arrive' : 'straight'),
+        distanceM: i === 0 ? 0 : Math.round(haversineMeters(stops[i - 1], stop)),
+      }
+    }),
   }
 }

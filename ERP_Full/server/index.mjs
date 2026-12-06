@@ -7,7 +7,14 @@ import dotenv from 'dotenv'
 import { loadCollection, upsert, isUsingLocalFallback, dataSourceLabel } from './lib/firebase.mjs'
 import { authenticateApiKey, extractApiKey, requireScope } from './lib/auth.mjs'
 import { buildIndoorExitJourney, buildIndoorJourney, serializeStop } from './lib/indoor.mjs'
-import { clipStoredPath, journeyFromStops, pickStoredRoute, resolveStoredStops } from './lib/insideRoute.mjs'
+import {
+  clipStoredPath,
+  fallbackSidewalkStops,
+  journeyFromStops,
+  pickSidewalkRoute,
+  pickStoredRoute,
+  resolveStoredStops,
+} from './lib/insideRoute.mjs'
 import {
   fetchDriveRoute,
   fetchWeather,
@@ -476,8 +483,26 @@ app.post('/api/v1/navigate', (req, res) =>
     const indoorPool = locations.filter((l) => l.mapped !== false)
     let indoor = buildIndoorJourney(unit, indoorPool.length ? indoorPool : locations)
     const complexKey = complex?.id || building.complexId || unit.complexId || null
-    const pickedRoute = pickStoredRoute(routes, unit, complexKey, building.id)
-    const resolvedStops = pickedRoute ? resolveStoredStops(pickedRoute.nodeNames, locations, complexKey) : null
+    let pickedRoute = pickStoredRoute(routes, unit, complexKey, building.id)
+    let resolvedStops = pickedRoute ? resolveStoredStops(pickedRoute.nodeNames, locations, complexKey) : null
+    if (!resolvedStops) {
+      const near = pickSidewalkRoute(routes, locations, unit, complexKey)
+      if (near) {
+        pickedRoute = near.route
+        resolvedStops = near.stops
+      }
+    }
+    if (!resolvedStops) {
+      resolvedStops = fallbackSidewalkStops(locations, buildings, complexKey, unit)
+      if (resolvedStops) {
+        pickedRoute = {
+          id: `sidewalk-${complexKey || building.id}`,
+          name: 'Sidewalk',
+          scope: 'complex',
+          destinationName: unit.name,
+        }
+      }
+    }
     const startModeRaw = req.body?.startMode === 'custom' ? 'custom' : req.body?.startMode === 'live' ? 'live' : 'demo'
     const bodyLatEarly = Number(req.body?.originLatitude)
     const bodyLngEarly = Number(req.body?.originLongitude)

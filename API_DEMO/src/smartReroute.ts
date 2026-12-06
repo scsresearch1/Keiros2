@@ -3,8 +3,9 @@ import { fetchRoadRouteLive } from './googleRoute'
 import {
   AT_ENTRANCE_M,
   insideRouteLatLngs,
+  lineOutsideThenSaved,
   metersBetween,
-  snapWalkOntoSidewalk,
+  walkFromNearestMappedPoint,
 } from './outdoorLegs'
 import {
   fetchOsrmDrivingRoute,
@@ -95,13 +96,10 @@ export async function rerouteFromLiveFix(
     if (walking) {
       const fromLit = toLit(fix)
       const stored = insideRouteLatLngs(result)
-      const snapped = stored.length > 1 ? snapWalkOntoSidewalk(fromLit, stored) : null
+      const snapped = stored.length > 1 ? walkFromNearestMappedPoint(fromLit, stored, 40) : null
       const walkTarget =
-        stored.length > 1 && result.insideRoute?.outside && !snapped
-          ? {
-              latitude: result.insideRoute.handoff.latitude,
-              longitude: result.insideRoute.handoff.longitude,
-            }
+        stored.length > 1
+          ? { latitude: stored[0].lat, longitude: stored[0].lng }
           : dest
       const toLitDest = toLit(walkTarget)
       const priorWalk = (result.walk?.geometry?.coordinates ?? []).map(([lng, lat]) => ({
@@ -124,12 +122,11 @@ export async function rerouteFromLiveFix(
               : priorDrive.length > 1
                 ? priorDrive
                 : [fromLit, toLitDest]
-      const path = snapped
-        ? snapped
-        : stored.length > 1
-          ? [...networkPath.slice(0, -1), ...stored]
+      const path =
+        stored.length > 1
+          ? snapped ?? lineOutsideThenSaved(fromLit, networkPath, stored)
           : networkPath
-      const distanceM = onStoredPath
+      const distanceM = stored.length > 1
         ? Math.round(
             path.slice(1).reduce((sum, point, index) => sum + metersBetween(path[index], point), 0),
           )

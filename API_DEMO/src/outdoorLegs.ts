@@ -64,6 +64,9 @@ export function insideRouteLatLngs(result: NavigateResult): LatLngLit[] {
 /** How far a driver can step off the saved sidewalk and still snap onto it. */
 export const SIDEWALK_SNAP_M = 150
 
+/** Google walk joins the mapped sidewalk once it comes this close to a lock. */
+export const SIDEWALK_JOIN_M = 55
+
 function toLocalMeters(origin: LatLngLit, point: LatLngLit) {
   const cos = Math.cos((origin.lat * Math.PI) / 180) || 1
   return {
@@ -102,6 +105,195 @@ export function nearestSidewalkPoint(from: LatLngLit, path: LatLngLit[]) {
     }
   }
   return best
+}
+
+/**
+ * Drive has stopped. Join the nearest mapped sidewalk lock, then follow the
+ * saved points ahead. The join starts at the car so the line does not jump.
+ */
+export function walkFromNearestMappedPoint(
+  from: LatLngLit,
+  path: LatLngLit[],
+  maxM = 250,
+): LatLngLit[] | null {
+  if (!path.length) return null
+  let best = 0
+  let bestD = Infinity
+  for (let i = 0; i < path.length; i += 1) {
+    const distanceM = metersBetween(from, path[i])
+    if (distanceM < bestD) {
+      bestD = distanceM
+      best = i
+    }
+  }
+  if (bestD > maxM) return null
+  const out: LatLngLit[] = []
+  const push = (point: LatLngLit) => {
+    if (!out.length || metersBetween(out[out.length - 1], point) > 1.2) out.push(point)
+  }
+  push(from)
+  for (const point of path.slice(best)) push(point)
+  return out.length > 1 ? out : null
+}
+
+function projectOntoSegment(origin: LatLngLit, a: LatLngLit, b: LatLngLit, point: LatLngLit) {
+  const A = toLocalMeters(origin, a)
+  const B = toLocalMeters(origin, b)
+  const P = toLocalMeters(origin, point)
+  const abx = B.x - A.x
+  const aby = B.y - A.y
+  const ab2 = abx * abx + aby * aby
+  const t = ab2 < 0.25 ? 0 : Math.min(1, Math.max(0, ((P.x - A.x) * abx + (P.y - A.y) * aby) / ab2))
+  return {
+    t,
+    distanceM: Math.hypot(P.x - (A.x + abx * t), P.y - (A.y + aby * t)),
+    point: fromLocalMeters(origin, A.x + abx * t, A.y + aby * t),
+  }
+}
+
+/**
+ * Keep the Google/OSRM walk only until it first reaches a mapped sidewalk lock.
+ * From that lock, follow the saved points. The Google line must not continue
+ * across the building.
+ */
+export function handoffWalkToSidewalk(
+  approach: LatLngLit[],
+  stored: LatLngLit[],
+  joinM = SIDEWALK_JOIN_M,
+): LatLngLit[] | null {
+  if (approach.length < 2 || stored.length < 2) return null
+  let cut: { index: number; t: number; lock: number; point: LatLngLit } | null = null
+  for (let i = 0; i < approach.length - 1 && !cut; i += 1) {
+    let bestT = Infinity
+    let bestLock = 0
+    let bestPoint = approach[i]
+    let bestD = Infinity
+    for (let j = 0; j < stored.length; j += 1) {
+      const projected = projectOntoSegment(approach[0], approach[i], approach[i + 1], stored[j])
+      if (projected.distanceM <= joinM && projected.t < bestT) {
+        bestT = projected.t
+        bestLock = j
+        bestPoint = projected.point
+        bestD = projected.distanceM
+      }
+    }
+    if (bestD <= joinM) cut = { index: i, t: bestT, lock: bestLock, point: bestPoint }
+  }
+  if (!cut) return null
+  const out = approach.slice(0, cut.index + 1).map((point) => ({ ...point }))
+  const push = (point: LatLngLit) => {
+    if (metersBetween(out[out.length - 1], point) > 1.2) out.push(point)
+  }
+  if (cut.t > 0.02) push(cut.point)
+  for (const point of stored.slice(cut.lock)) push(point)
+  return out.length > 1 ? out : null
+}
+
+function sidewalkBounds(stored: LatLngLit[], padM: number) {
+  let minLat = Infinity
+  let maxLat = -Infinity
+  let minLng = Infinity
+  let maxLng = -Infinity
+  for (const point of stored) {
+    minLat = Math.min(minLat, point.lat)
+    maxLat = Math.max(maxLat, point.lat)
+    minLng = Math.min(minLng, point.lng)
+    maxLng = Math.max(maxLng, point.lng)
+  }
+  if (!Number.isFinite(minLat)) return null
+  const padLat = padM / 111320
+  const padLng = padM / (111320 * Math.cos((minLat * Math.PI) / 180) || 1)
+  return {
+    minLat: minLat - padLat,
+    maxLat: maxLat + padLat,
+    minLng: minLng - padLng,
+    maxLng: maxLng + padLng,
+  }
+}
+
+/**
+ * Google’s walk leaves the pavement inside the complex. As soon as that line
+ * enters the mapped sidewalk area, drop it and follow the saved points.
+ */
+export function enterMappedSidewalk(approach: LatLngLit[], stored: LatLngLit[]): LatLngLit[] | null {
+  if (approach.length < 2 || stored.length < 2) return null
+  const bounds = sidewalkBounds(stored, 15)
+  if (!bounds) return null
+  for (let i = 0; i < approach.length; i += 1) {
+    const point = approach[i]
+    const inside =
+      point.lat >= bounds.minLat &&
+      point.lat <= bounds.maxLat &&
+      point.lng >= bounds.minLng &&
+      point.lng <= bounds.maxLng
+    if (!inside) continue
+    const tail = walkFromNearestMappedPoint(point, stored, 80)
+    if (!tail) return null
+    const out = approach.slice(0, i).map((p) => ({ ...p }))
+    for (const next of tail) {
+      if (!out.length || metersBetween(out[out.length - 1], next) > 1.2) out.push(next)
+    }
+    return out.length > 1 ? out : null
+  }
+  return null
+}
+
+/**
+ * Google only outside the saved route. Inside, the line is the saved points in order.
+ * A traveler already among those points follows them from the nearest one.
+ */
+export function lineOutsideThenSaved(
+  from: LatLngLit,
+  approach: LatLngLit[] | null | undefined,
+  stored: LatLngLit[],
+): LatLngLit[] {
+  if (stored.length < 2) {
+    return approach && approach.length > 1 ? approach.map((point) => ({ ...point })) : [{ ...from }]
+  }
+  const bounds = sidewalkBounds(stored, 20)
+  const fromInside =
+    bounds != null &&
+    from.lat >= bounds.minLat &&
+    from.lat <= bounds.maxLat &&
+    from.lng >= bounds.minLng &&
+    from.lng <= bounds.maxLng
+  if (fromInside) return walkFromNearestMappedPoint(from, stored, 500) ?? stored.map((point) => ({ ...point }))
+  const gate = stored[0]
+  const out: LatLngLit[] = []
+  const push = (point: LatLngLit) => {
+    if (!out.length || metersBetween(out[out.length - 1], point) > 1.2) out.push({ ...point })
+  }
+  if (approach && approach.length > 1) {
+    let bestI = 0
+    let bestD = Infinity
+    for (let i = 0; i < approach.length; i += 1) {
+      const distanceM = metersBetween(approach[i], gate)
+      if (distanceM < bestD) {
+        bestD = distanceM
+        bestI = i
+      }
+    }
+    for (const point of approach.slice(0, bestI + 1)) push(point)
+  } else {
+    push(from)
+  }
+  for (const point of stored) push(point)
+  return out
+}
+
+/** Already on a mapped lock, or the Google walk trimmed onto the saved sidewalk. */
+export function joinWalkAtSidewalk(
+  from: LatLngLit,
+  approach: LatLngLit[] | null | undefined,
+  stored: LatLngLit[],
+): LatLngLit[] | null {
+  if (stored.length < 2) return null
+  const beside = walkFromNearestMappedPoint(from, stored, 40)
+  if (beside) return beside
+  if (approach && approach.length > 1) {
+    return enterMappedSidewalk(approach, stored) ?? handoffWalkToSidewalk(approach, stored)
+  }
+  return null
 }
 
 /**

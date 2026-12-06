@@ -23,7 +23,7 @@ import {
   metersBetween,
   remainingInsidePath,
   resolveOutdoorLegs,
-  snapWalkOntoSidewalk,
+  lineOutsideThenSaved,
   type OutdoorLeg,
 } from '../outdoorLegs'
 
@@ -671,11 +671,7 @@ export function OutdoorMap({
           ? path.map((p) => ({ ...p }))
           : style === 'drive'
             ? pinPathToEndpoints(path, from, path[path.length - 1] ?? to, 12, 8)
-            : pinPathToEndpoints(path, from, to, 12, 18, {
-                alwaysReachEnd: true,
-                // Cap hard — longer connects became rooftop / driveway chords.
-                maxAlwaysReachM: 22,
-              })
+            : pinPathToEndpoints(path, from, to, 12, 18)
       if (pinned.length < 2) return
       if (session !== routeSessionRef.current) return
 
@@ -911,8 +907,23 @@ export function OutdoorMap({
       ) {
         if (session !== routeSessionRef.current || lastMileDone) return
         if (storedPath.length > 1) {
-          paintStoredInside()
-          return
+          let approach: google.maps.LatLngLiteral[] = []
+          try {
+            const ped = await fetchPedestrianRoute(from, storedPath[0])
+            if (session !== routeSessionRef.current) return
+            if (ped.path.length > 1) approach = ped.path
+          } catch {
+            /* saved points still draw */
+          }
+          const joined = lineOutsideThenSaved(from, approach, storedPath)
+          if (joined.length > 1) {
+            corridorWalk.push(...joined)
+            drawPath(joined, joined[0], joined[joined.length - 1], 'walk-dots', 22)
+            sources.add('google-outside+firebase-inside')
+            storedPainted = true
+            lastMileDone = true
+            return
+          }
         }
         const gapFrom = metersBetween(from, to)
         if (gapFrom <= 2.5) {
@@ -956,9 +967,9 @@ export function OutdoorMap({
 
         const end = path[path.length - 1]
         const endGap = metersBetween(end, to)
-        // Complete to D for last-mile visibility (unit pin is often on a roof).
-        if (endGap > 1.5 && endGap <= 45) path = [...path, { ...to }]
-        else if (endGap <= 1.5) path = [...path.slice(0, -1), { ...to }]
+        // A longer straight join cuts across roofs. The destination pin still marks D.
+        if (endGap <= 1.5) path = [...path.slice(0, -1), { ...to }]
+        else if (endGap <= 12) path = [...path, { ...to }]
 
         if (session !== routeSessionRef.current) return
         corridorWalk.push(...path)
@@ -1057,21 +1068,15 @@ export function OutdoorMap({
         }
 
         if (liveWalk && storedPath.length > 1) {
-          const snapped = snapWalkOntoSidewalk(liveOrigin, storedPath)
-          let path: google.maps.LatLngLiteral[]
-          if (snapped) {
-            path = snapped
-          } else {
-            let approach: google.maps.LatLngLiteral[] = []
-            try {
-              const ped = await fetchPedestrianRoute(liveOrigin, storedPath[0])
-              if (session !== routeSessionRef.current) return
-              if (ped.path.length > 1) approach = ped.path
-            } catch {
-              /* stored points still draw */
-            }
-            path = approach.length > 1 ? [...approach.slice(0, -1), ...storedPath] : storedPath
+          let approach: google.maps.LatLngLiteral[] = []
+          try {
+            const ped = await fetchPedestrianRoute(liveOrigin, storedPath[0])
+            if (session !== routeSessionRef.current) return
+            if (ped.path.length > 1) approach = ped.path
+          } catch {
+            /* saved points still draw */
           }
+          const path = lineOutsideThenSaved(liveOrigin, approach, storedPath)
           if (session !== routeSessionRef.current) return
           if (path.length > 1) {
             corridorWalk.push(...path)
@@ -1182,30 +1187,19 @@ export function OutdoorMap({
         // Prefer server walk only when it already looks like a Google/pedestrian path.
         // OSRM/server stubs often sit in drive aisles — re-route client-side (Google first).
         if (leg.mode === 'WALK' && storedPath.length > 1) {
-          const snapped = snapWalkOntoSidewalk(leg.from, storedPath)
-          const gate = storedPath[0]
-          const outside = !snapped && metersBetween(leg.from, gate) > 55
           let approach: google.maps.LatLngLiteral[] = []
-          if (outside) {
-            try {
-              const ped = await fetchPedestrianRoute(leg.from, gate)
-              if (session !== routeSessionRef.current) return
-              if (ped.path.length > 1) approach = ped.path
-            } catch {
-              /* saved points still draw */
-            }
+          try {
+            const ped = await fetchPedestrianRoute(leg.from, storedPath[0])
+            if (session !== routeSessionRef.current) return
+            if (ped.path.length > 1) approach = ped.path
+          } catch {
+            /* saved points still draw */
           }
-          const path = snapped
-            ? snapped
-            : !outside
-              ? remainingInsidePath(leg.from, storedPath, 150)
-              : approach.length > 1
-                ? [...approach.slice(0, -1), ...storedPath]
-                : storedPath
+          const path = lineOutsideThenSaved(leg.from, approach, storedPath)
           if (path.length > 1) {
             corridorWalk.push(...path)
             drawPath(path, path[0], path[path.length - 1], 'walk-dots', 22)
-            sources.add(outside ? 'google-osrm-to-gate+firebase' : 'firebase-inside')
+            sources.add(approach.length > 1 ? 'google-outside+firebase-inside' : 'firebase-inside')
           }
           storedPainted = true
           lastMileDone = true
@@ -1376,7 +1370,8 @@ export function OutdoorMap({
       )
 
       if (session !== routeSessionRef.current) return
-      paintStoredInside()
+      // A drive line owns the handoff: the walk starts at the stop, not at the first lock.
+      if (corridorDrive.length < 2) paintStoredInside()
       // If drive painted but walk does not reach D yet, add/finish red-dot last mile.
       if (corridorDrive.length > 1) {
         const driveEnd = corridorDrive[corridorDrive.length - 1]
