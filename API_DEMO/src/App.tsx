@@ -61,9 +61,9 @@ function approxMeters(aLat: number, aLng: number, bLat: number, bLng: number) {
   )
 }
 
-/** How close a drive must get to the campus point before the switch prompt appears. */
-const CAMPUS_SWITCH_M = 80
-const CAMPUS_SWITCH_CLEAR_M = 160
+/** Center the campus button only when the traveler is within 4 feet of S1. */
+const CAMPUS_SWITCH_M = 1.22
+const CAMPUS_SWITCH_CLEAR_M = 2.5
 
 /** First point of the saved Firebase route. At Coronado that point is S1. */
 function firstSavedPoint(result: NavigateResult) {
@@ -1102,28 +1102,24 @@ export default function App() {
   }, [result?.sessionId])
 
   useEffect(() => {
-    if (!result || campusNav) return
+    if (!result) return
     const point = firstSavedPoint(result)
     if (!point) {
       setNearCampusSwitch(false)
       return
     }
-    const positions = [
-      liveFix ? { latitude: liveFix.latitude, longitude: liveFix.longitude } : null,
-      { latitude: result.origin.latitude, longitude: result.origin.longitude },
-    ].filter((position): position is { latitude: number; longitude: number } => position != null)
-    const distanceM = Math.min(
-      ...positions.map((position) =>
-        approxMeters(position.latitude, position.longitude, point.latitude, point.longitude),
-      ),
-    )
-    if (distanceM > CAMPUS_SWITCH_CLEAR_M) {
+    const here = liveFix
+      ? { latitude: liveFix.latitude, longitude: liveFix.longitude }
+      : { latitude: result.origin.latitude, longitude: result.origin.longitude }
+    const distanceM = approxMeters(here.latitude, here.longitude, point.latitude, point.longitude)
+    const arrived = distanceM <= CAMPUS_SWITCH_M
+    if (!arrived && distanceM > CAMPUS_SWITCH_CLEAR_M) {
       campusDismissed.current = false
       setNearCampusSwitch(false)
       return
     }
-    if (distanceM > CAMPUS_SWITCH_M || campusDismissed.current) {
-      if (distanceM > CAMPUS_SWITCH_M) setNearCampusSwitch(false)
+    if (!arrived || campusDismissed.current) {
+      if (!arrived) setNearCampusSwitch(false)
       return
     }
     setNearCampusSwitch(true)
@@ -1131,7 +1127,7 @@ export default function App() {
     if (campusSpokenFor.current === spokenKey || !voice.on) return
     campusSpokenFor.current = spokenKey
     speakDirection('On campus navigation', { dedupeKey: spokenKey })
-  }, [result, liveFix, campusNav, voice.on])
+  }, [result, liveFix, voice.on])
 
   function holdStepsForLiveFollow() {
     manualHoldUntil.current = Date.now() + 800
@@ -1238,6 +1234,7 @@ export default function App() {
 
   function startCampusNavigation() {
     unlockVoiceFromGesture()
+    campusDismissed.current = true
     setCampusNav(true)
     setNearCampusSwitch(false)
     userModeHoldUntil.current = Date.now() + 90_000
@@ -1597,7 +1594,7 @@ export default function App() {
                     if (!replacing && Date.now() >= manualHoldUntil.current) setJourneyIndex(0)
                   }}
                 />
-                {!campusNav && nearCampusSwitch ? (
+                {nearCampusSwitch ? (
                   <div className="demo-campus-prompt is-center" role="dialog" aria-label="On Campus navigation">
                     <p className="demo-campus-prompt__kicker">Campus navigation</p>
                     <strong>On Campus navigation</strong>
@@ -1626,7 +1623,7 @@ export default function App() {
                     </div>
                   </div>
                 ) : null}
-                {!campusNav && !nearCampusSwitch ? (
+                {!nearCampusSwitch ? (
                   <div className="demo-campus-prompt is-docked">
                     <button type="button" className="demo-indoor-next" onClick={startCampusNavigation}>
                       On Campus navigation
