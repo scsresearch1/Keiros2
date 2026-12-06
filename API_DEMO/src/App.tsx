@@ -192,6 +192,8 @@ export default function App() {
   const [liveProgress, setLiveProgress] = useState<LiveProgress | null>(null)
   const [recalculating, setRecalculating] = useState(false)
   const manualHoldUntil = useRef(0)
+  const liveResumeTimer = useRef(0)
+  const [liveFollowTick, setLiveFollowTick] = useState(0)
   /** The step list the Next / Previous counter is showing. */
   const displayedStepsRef = useRef<NavigateResult['journey']['steps']>([])
   const rerouteLockUntil = useRef(0)
@@ -1082,6 +1084,7 @@ export default function App() {
     routeMode,
     travelMode,
     outdoorArrived,
+    liveFollowTick,
   ])
 
   useEffect(() => {
@@ -1123,8 +1126,16 @@ export default function App() {
     speakDirection('On campus navigation', { dedupeKey: spokenKey })
   }, [result, liveFix, campusNav, voice.on])
 
+  function holdStepsForLiveFollow() {
+    manualHoldUntil.current = Date.now() + 800
+    window.clearTimeout(liveResumeTimer.current)
+    liveResumeTimer.current = window.setTimeout(() => {
+      setLiveFollowTick((tick) => tick + 1)
+    }, 800)
+  }
+
   function bumpJourney(delta: number) {
-    manualHoldUntil.current = Date.now() + 10000
+    holdStepsForLiveFollow()
     const list = displayedStepsRef.current
     const max = Math.max(0, list.length - 1)
     const next = Math.min(max, Math.max(0, journeyIndex + delta))
@@ -1133,7 +1144,7 @@ export default function App() {
   }
 
   function jumpJourney(index: number) {
-    manualHoldUntil.current = Date.now() + 10000
+    holdStepsForLiveFollow()
     setJourneyIndex(index)
   }
 
@@ -1180,6 +1191,7 @@ export default function App() {
             API server:{' '}
             {apiOk === null ? 'checking…' : apiOk ? 'reachable on :8787' : 'offline — run ERP_Full/server'}
           </p>
+          <p className="demo-api-status">Build Version: {buildVersionLabel()}</p>
           {error ? <p className="demo-error">{error}</p> : null}
         </div>
       </div>
