@@ -192,6 +192,8 @@ export default function App() {
   const [liveProgress, setLiveProgress] = useState<LiveProgress | null>(null)
   const [recalculating, setRecalculating] = useState(false)
   const manualHoldUntil = useRef(0)
+  /** The step list the Next / Previous counter is showing. */
+  const displayedStepsRef = useRef<NavigateResult['journey']['steps']>([])
   const rerouteLockUntil = useRef(0)
   const lastOffRouteAt = useRef(0)
   /** Google-like: require consecutive off-route fixes before recalculating. */
@@ -1123,25 +1125,10 @@ export default function App() {
 
   function bumpJourney(delta: number) {
     manualHoldUntil.current = Date.now() + 10000
-    const list = result?.journey.steps ?? []
+    const list = displayedStepsRef.current
     const max = Math.max(0, list.length - 1)
-    const i = journeyIndex
-    const next = Math.min(max, Math.max(0, i + delta))
-    const nextStep = list[next]
-    // Never enter an indoor segment until the user taps Indoor navigation.
-    if (nextStep?.phase === 'indoor') {
-      const kind = (nextStep.indoorKind || 'enter') as IndoorKind
-      if (indoorSession !== kind) return
-    }
-    // Leaving exit indoor → outdoor clears the session.
-    if (
-      indoorSession === 'exit' &&
-      list[i]?.phase === 'indoor' &&
-      nextStep &&
-      (nextStep.phase !== 'indoor' || nextStep.indoorKind !== 'exit')
-    ) {
-      setIndoorSession(null)
-    }
+    const next = Math.min(max, Math.max(0, journeyIndex + delta))
+    if (next === journeyIndex) return
     setJourneyIndex(next)
   }
 
@@ -1218,6 +1205,7 @@ export default function App() {
       : baseSteps
   const { exit: exitIndoorSteps, enter: enterIndoorSteps } = splitIndoorByKind(steps)
   const active = steps[journeyIndex] ?? null
+  displayedStepsRef.current = steps
   const indoorStep = active?.phase === 'indoor' ? (active.indoorIndex ?? 0) : 0
   const firstEnterIndex = steps.findIndex(
     (s) => s.phase === 'indoor' && (s.indoorKind === 'enter' || !s.indoorKind),
@@ -1584,13 +1572,14 @@ export default function App() {
                   onRouteGuidance={(guideSteps) => {
                     const sig = guideSteps.map((s) => `${s.instruction}|${s.distanceM ?? 0}`).join('·')
                     if (sig === mapGuidanceSig.current) return
+                    const replacing = mapGuidanceSig.current !== ''
                     mapGuidanceSig.current = sig
                     setMapGuidance(guideSteps)
-                    setJourneyIndex(0)
+                    if (!replacing && Date.now() >= manualHoldUntil.current) setJourneyIndex(0)
                   }}
                 />
-                {nearCampusSwitch && !campusNav ? (
-                  <div className="demo-campus-prompt" role="dialog" aria-label="On Campus navigation">
+                {!campusNav && nearCampusSwitch ? (
+                  <div className="demo-campus-prompt is-center" role="dialog" aria-label="On Campus navigation">
                     <p className="demo-campus-prompt__kicker">Campus navigation</p>
                     <strong>On Campus navigation</strong>
                     <span>
@@ -1616,6 +1605,13 @@ export default function App() {
                         Not now
                       </button>
                     </div>
+                  </div>
+                ) : null}
+                {!campusNav && !nearCampusSwitch ? (
+                  <div className="demo-campus-prompt is-docked">
+                    <button type="button" className="demo-indoor-next" onClick={startCampusNavigation}>
+                      On Campus navigation
+                    </button>
                   </div>
                 ) : null}
               </div>
