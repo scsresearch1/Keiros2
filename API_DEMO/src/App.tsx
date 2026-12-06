@@ -61,18 +61,42 @@ function approxMeters(aLat: number, aLng: number, bLat: number, bLng: number) {
   )
 }
 
-/** Center the campus button only when the traveler is within 4 feet of S1. */
-const CAMPUS_SWITCH_M = 1.22
-const CAMPUS_SWITCH_CLEAR_M = 2.5
+/** Center the campus button when the traveler is within 2 feet of any mapped indoor point. */
+const CAMPUS_SWITCH_M = 0.61
+const CAMPUS_SWITCH_CLEAR_M = 1.22
 
-/** First point of the saved Firebase route. At Coronado that point is S1. */
-function firstSavedPoint(result: NavigateResult) {
-  for (const stop of result.insideRoute?.stops ?? []) {
-    if (Number.isFinite(stop.latitude) && Number.isFinite(stop.longitude)) {
-      return { latitude: stop.latitude, longitude: stop.longitude, name: stop.name }
-    }
+function indoorMappedPoints(result: NavigateResult) {
+  const points: { latitude: number; longitude: number; name: string }[] = []
+  const push = (lat?: number | null, lng?: number | null, name?: string | null) => {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return
+    points.push({
+      latitude: lat as number,
+      longitude: lng as number,
+      name: String(name || '').trim() || 'mapped point',
+    })
   }
-  return null
+  for (const stop of result.insideRoute?.stops ?? []) push(stop.latitude, stop.longitude, stop.name)
+  for (const stop of result.indoor?.stops ?? []) push(stop.latitude, stop.longitude, stop.name)
+  for (const stop of result.indoor?.exit?.stops ?? []) push(stop.latitude, stop.longitude, stop.name)
+  for (const loc of result.map3d?.locations ?? []) push(loc.latitude, loc.longitude, loc.name)
+  for (const stop of result.map3d?.routeStops ?? []) push(stop.latitude, stop.longitude, stop.name)
+  for (const stop of result.map3d?.exitRouteStops ?? []) push(stop.latitude, stop.longitude, stop.name)
+  for (const step of result.journey?.steps ?? []) {
+    if (step.phase === 'indoor') push(step.latitude, step.longitude, step.stopName)
+  }
+  return points
+}
+
+function nearestIndoorPoint(
+  result: NavigateResult,
+  here: { latitude: number; longitude: number },
+) {
+  let best: { latitude: number; longitude: number; name: string; distanceM: number } | null = null
+  for (const point of indoorMappedPoints(result)) {
+    const distanceM = approxMeters(here.latitude, here.longitude, point.latitude, point.longitude)
+    if (!best || distanceM < best.distanceM) best = { ...point, distanceM }
+  }
+  return best
 }
 
 /** Inject outdoor/walk LineString coords into journey steps so off-route uses the drawn path. */
@@ -1103,15 +1127,15 @@ export default function App() {
 
   useEffect(() => {
     if (!result) return
-    const point = firstSavedPoint(result)
-    if (!point) {
-      setNearCampusSwitch(false)
-      return
-    }
     const here = liveFix
       ? { latitude: liveFix.latitude, longitude: liveFix.longitude }
       : { latitude: result.origin.latitude, longitude: result.origin.longitude }
-    const distanceM = approxMeters(here.latitude, here.longitude, point.latitude, point.longitude)
+    const nearest = nearestIndoorPoint(result, here)
+    if (!nearest) {
+      setNearCampusSwitch(false)
+      return
+    }
+    const distanceM = nearest.distanceM
     const arrived = distanceM <= CAMPUS_SWITCH_M
     if (!arrived && distanceM > CAMPUS_SWITCH_CLEAR_M) {
       campusDismissed.current = false
@@ -1599,8 +1623,12 @@ export default function App() {
                     <p className="demo-campus-prompt__kicker">Campus navigation</p>
                     <strong>On Campus navigation</strong>
                     <span>
-                      You are at {firstSavedPoint(result)?.name || 'the first saved point'}. Follow the
-                      campus route from here.
+                      You are at {nearestIndoorPoint(
+                        result,
+                        liveFix
+                          ? { latitude: liveFix.latitude, longitude: liveFix.longitude }
+                          : { latitude: result.origin.latitude, longitude: result.origin.longitude },
+                      )?.name || 'a mapped point'}. Follow the campus route from here.
                     </span>
                     <div className="demo-campus-prompt__actions">
                       <button
