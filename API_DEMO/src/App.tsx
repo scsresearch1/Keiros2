@@ -38,8 +38,9 @@ import { rerouteFromLiveFix } from './smartReroute'
 import { currentBuildId, hardRefreshIfStale, watchBuildOnGate } from './buildRefresh'
 import type { StartPoint } from './startLocation'
 
-/** Prefill on the gate (issued ERP secret). */
-const DEFAULT_API_KEY = 'keiros_live_ot_69fc05d1ed415f342d367f68fa7100309a2febd1b5a4818b'
+/** Prefill on the gate (issued ERP secret for testing). */
+const DEFAULT_API_KEY = 'keiros_live_ot_6ba6e6cb4bfa7085ac5e063dcfdf4e03c9df5f511497ad33'
+const RETIRED_DEFAULT_API_KEY = 'keiros_live_ot_69fc05d1ed415f342d367f68fa7100309a2febd1b5a4818b'
 /** Legacy demo prefix — shown as a hint only. */
 const DEMO_KEY = 'keiros_live_ot_demo_map_nav_2026'
 const KEY_STORAGE = 'keiros_api_demo_key'
@@ -143,9 +144,15 @@ function readCurrentLocation(): Promise<{ latitude: number; longitude: number }>
   })
 }
 
+function initialStoredApiKey() {
+  const saved = localStorage.getItem(KEY_STORAGE) || ''
+  if (!saved || saved === RETIRED_DEFAULT_API_KEY) return ''
+  return saved
+}
+
 export default function App() {
-  const [apiKey, setApiKey] = useState(() => localStorage.getItem(KEY_STORAGE) || '')
-  const [keyInput, setKeyInput] = useState(apiKey || DEFAULT_API_KEY)
+  const [apiKey, setApiKey] = useState(initialStoredApiKey)
+  const [keyInput, setKeyInput] = useState(() => initialStoredApiKey() || DEFAULT_API_KEY)
   const [operatorName, setOperatorName] = useState(
     () => localStorage.getItem(OPERATOR_STORAGE) || '',
   )
