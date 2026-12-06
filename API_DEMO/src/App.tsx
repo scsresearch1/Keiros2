@@ -35,7 +35,7 @@ import {
   type TravelMode,
 } from './liveNavigation'
 import { rerouteFromLiveFix } from './smartReroute'
-import { hardRefreshIfStale, watchBuildOnGate } from './buildRefresh'
+import { currentBuildId, hardRefreshIfStale, watchBuildOnGate } from './buildRefresh'
 import type { StartPoint } from './startLocation'
 
 /** Prefill on the gate (issued ERP secret). */
@@ -46,6 +46,12 @@ const KEY_STORAGE = 'keiros_api_demo_key'
 const OPERATOR_STORAGE = 'keiros_api_demo_operator'
 
 type StartMode = 'demo' | 'live' | 'custom'
+
+function buildVersionLabel() {
+  const id = currentBuildId().trim()
+  if (/^[0-9a-f]{7,}$/i.test(id)) return id.slice(0, 7)
+  return id || 'dev'
+}
 
 function approxMeters(aLat: number, aLng: number, bLat: number, bLng: number) {
   return Math.hypot(
@@ -58,30 +64,14 @@ function approxMeters(aLat: number, aLng: number, bLat: number, bLng: number) {
 const CAMPUS_SWITCH_M = 80
 const CAMPUS_SWITCH_CLEAR_M = 160
 
-/**
- * The curb / sidewalk point beside the building (the blue cross), not the roof pin.
- * Among campus locks within 100 m of the destination, use the one farthest from the pin.
- */
-function campusSwitchPoint(result: NavigateResult) {
-  const destLat = Number(result.destination.latitude)
-  const destLng = Number(result.destination.longitude)
-  if (!Number.isFinite(destLat) || !Number.isFinite(destLng)) return null
-  const candidates: { latitude: number; longitude: number }[] = []
-  const consider = (lat?: number | null, lng?: number | null) => {
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return
-    if (approxMeters(lat as number, lng as number, destLat, destLng) > 100) return
-    candidates.push({ latitude: lat as number, longitude: lng as number })
+/** First point of the saved Firebase route. At Coronado that point is S1. */
+function firstSavedPoint(result: NavigateResult) {
+  for (const stop of result.insideRoute?.stops ?? []) {
+    if (Number.isFinite(stop.latitude) && Number.isFinite(stop.longitude)) {
+      return { latitude: stop.latitude, longitude: stop.longitude, name: stop.name }
+    }
   }
-  consider(result.entrance?.latitude, result.entrance?.longitude)
-  consider(result.insideRoute?.handoff?.latitude, result.insideRoute?.handoff?.longitude)
-  for (const stop of result.insideRoute?.stops ?? []) consider(stop.latitude, stop.longitude)
-  if (!candidates.length) return { latitude: destLat, longitude: destLng }
-  candidates.sort(
-    (a, b) =>
-      approxMeters(b.latitude, b.longitude, destLat, destLng) -
-      approxMeters(a.latitude, a.longitude, destLat, destLng),
-  )
-  return candidates[0]
+  return null
 }
 
 /** Inject outdoor/walk LineString coords into journey steps so off-route uses the drawn path. */
@@ -189,12 +179,12 @@ export default function App() {
    * `exit` = leave start building; `enter` = go to destination unit.
    */
   const [indoorSession, setIndoorSession] = useState<IndoorKind | null>(null)
-  /** After the user finishes (or skips) origin-exit indoor. */
-  const [exitIndoorDone, setExitIndoorDone] = useState(false)
   /** Outdoor walk: puck is within ~5–10 ft of destination D. */
   const [outdoorArrived, setOutdoorArrived] = useState(false)
-  /** Drive is beside the campus point — show the centered switch prompt. */
+  /** Traveler is beside the first saved point — show the centered campus prompt. */
   const [nearCampusSwitch, setNearCampusSwitch] = useState(false)
+  /** User chose On Campus navigation, so the outdoor map keeps the saved route. */
+  const [campusNav, setCampusNav] = useState(false)
   const campusDismissed = useRef(false)
   const campusSpokenFor = useRef<string | null>(null)
   /** Google Maps–style live GPS follow. Next/Previous stay available as optional manual control. */
@@ -597,7 +587,7 @@ export default function App() {
       )
       setJourneyIndex(outdoorStart >= 0 ? outdoorStart : 0)
       setIndoorSession(null)
-      setExitIndoorDone(false)
+      setCampusNav(false)
       setOutdoorArrived(false)
       // Live / custom: keep GPS follow + re-route on. Demo: leave live off (simulated start).
       setLiveNav(mode === 'live' || mode === 'custom')
@@ -855,7 +845,6 @@ export default function App() {
         } else if (sessionKind === 'exit' && bestDist <= arriveR) {
           // Finished exit indoor — hand off to outdoor (never auto-start enter indoor).
           setIndoorSession(null)
-          setExitIndoorDone(true)
           const outdoorIdx = result.journey.steps.findIndex(
             (s) => s.phase === 'drive' || s.phase === 'walk' || s.phase === 'outdoor',
           )
@@ -1095,40 +1084,42 @@ export default function App() {
 
   useEffect(() => {
     setNearCampusSwitch(false)
+    setCampusNav(false)
     campusDismissed.current = false
     campusSpokenFor.current = null
   }, [result?.sessionId])
 
   useEffect(() => {
-    if (!result || !liveFix || indoorSession) return
-    const point = campusSwitchPoint(result)
-    if (!point) return
-    const stepPhase = result.journey.steps[journeyIndex]?.phase
-    const driving =
-      travelMode === 'drive' ||
-      result.origin.liveTravelMode === 'drive' ||
-      routeMode === 'drive' ||
-      stepPhase === 'drive' ||
-      stepPhase === 'outdoor'
-    if (!driving) return
-    const distanceM = approxMeters(
-      liveFix.latitude,
-      liveFix.longitude,
-      point.latitude,
-      point.longitude,
+    if (!result || campusNav) return
+    const point = firstSavedPoint(result)
+    if (!point) {
+      setNearCampusSwitch(false)
+      return
+    }
+    const positions = [
+      liveFix ? { latitude: liveFix.latitude, longitude: liveFix.longitude } : null,
+      { latitude: result.origin.latitude, longitude: result.origin.longitude },
+    ].filter((position): position is { latitude: number; longitude: number } => position != null)
+    const distanceM = Math.min(
+      ...positions.map((position) =>
+        approxMeters(position.latitude, position.longitude, point.latitude, point.longitude),
+      ),
     )
     if (distanceM > CAMPUS_SWITCH_CLEAR_M) {
       campusDismissed.current = false
       setNearCampusSwitch(false)
       return
     }
-    if (distanceM > CAMPUS_SWITCH_M || campusDismissed.current) return
+    if (distanceM > CAMPUS_SWITCH_M || campusDismissed.current) {
+      if (distanceM > CAMPUS_SWITCH_M) setNearCampusSwitch(false)
+      return
+    }
     setNearCampusSwitch(true)
     const spokenKey = `${result.sessionId}:campus-switch`
     if (campusSpokenFor.current === spokenKey || !voice.on) return
     campusSpokenFor.current = spokenKey
-    speakDirection('Switch to campus navigation', { dedupeKey: spokenKey })
-  }, [result, liveFix, indoorSession, journeyIndex, travelMode, routeMode, voice.on])
+    speakDirection('On campus navigation', { dedupeKey: spokenKey })
+  }, [result, liveFix, campusNav, voice.on])
 
   function bumpJourney(delta: number) {
     manualHoldUntil.current = Date.now() + 10000
@@ -1150,7 +1141,6 @@ export default function App() {
       (nextStep.phase !== 'indoor' || nextStep.indoorKind !== 'exit')
     ) {
       setIndoorSession(null)
-      setExitIndoorDone(true)
     }
     setJourneyIndex(next)
   }
@@ -1228,65 +1218,40 @@ export default function App() {
       : baseSteps
   const { exit: exitIndoorSteps, enter: enterIndoorSteps } = splitIndoorByKind(steps)
   const active = steps[journeyIndex] ?? null
-  const phase = active?.phase === 'outdoor' ? 'drive' : (active?.phase ?? 'drive')
   const indoorStep = active?.phase === 'indoor' ? (active.indoorIndex ?? 0) : 0
-  const firstExitIndex = steps.findIndex((s) => s.phase === 'indoor' && s.indoorKind === 'exit')
   const firstEnterIndex = steps.findIndex(
     (s) => s.phase === 'indoor' && (s.indoorKind === 'enter' || !s.indoorKind),
   )
   const firstOutdoorIndex = steps.findIndex(
     (s) => s.phase === 'drive' || s.phase === 'walk' || s.phase === 'outdoor',
   )
-  const showIndoorNav = indoorSession != null
-  // Stay on outdoor map until the user explicitly starts an indoor segment.
-  const showOutdoorMap = !showIndoorNav
+  // Campus navigation stays on the outdoor map and follows the saved points.
+  const showOutdoorMap = indoorSession == null || campusNav
   const canNavigate = Boolean(complexId && buildingId && floorId && unitId)
 
-  // Indoor CTA only when mapped indoor route exists (not proximity-gated).
-  const indoorMapReady = (kind: IndoorKind) => {
-    const m = result?.map3d
-    if (!m) return false
-    if (kind === 'exit') {
-      return (m.exitRouteStops?.length ?? 0) > 1 || (m.routeStops?.length ?? 0) > 1
-    }
-    return (m.routeStops?.length ?? 0) > 1
-  }
-  const canOfferExitIndoor =
-    exitIndoorSteps.length > 0 && indoorMapReady('exit') && !exitIndoorDone
-  const canOfferEnterIndoor =
-    enterIndoorSteps.length > 0 && indoorMapReady('enter')
-  const offerCampusKind: IndoorKind | null =
-    indoorSession == null && nearCampusSwitch
-      ? canOfferEnterIndoor
-        ? 'enter'
-        : canOfferExitIndoor
-          ? 'exit'
-          : null
-      : null
-
-  function jumpToPhase(target: 'drive' | 'walk' | 'indoor') {
-    if (target === 'indoor') {
-      startIndoorNavigation(offerCampusKind || (firstExitIndex >= 0 ? 'exit' : 'enter'))
+  function startCampusNavigation() {
+    unlockVoiceFromGesture()
+    setCampusNav(true)
+    setNearCampusSwitch(false)
+    userModeHoldUntil.current = Date.now() + 90_000
+    travelModeRef.current = 'walk'
+    setTravelMode('walk')
+    setRouteMode('walk')
+    setResult((prev) =>
+      prev
+        ? { ...prev, origin: { ...prev.origin, liveTravelMode: 'walk' } }
+        : prev,
+    )
+    if (firstEnterIndex >= 0) {
+      setIndoorSession('enter')
+      jumpJourney(firstEnterIndex)
       return
     }
-    setIndoorSession(null)
-    const idx = steps.findIndex((s) => {
-      if (target === 'drive') return s.phase === 'drive' || s.phase === 'outdoor'
-      return s.phase === target
-    })
-    if (idx >= 0) jumpJourney(idx)
-  }
-
-  function startIndoorNavigation(kind: IndoorKind) {
-    const idx = kind === 'exit' ? firstExitIndex : firstEnterIndex
-    if (idx < 0) return
-    unlockVoiceFromGesture()
-    setIndoorSession(kind)
-    jumpJourney(idx)
+    const walkIdx = steps.findIndex((s) => s.phase === 'walk')
+    if (walkIdx >= 0) jumpJourney(walkIdx)
   }
 
   function leaveIndoorToOutdoor() {
-    if (indoorSession === 'exit') setExitIndoorDone(true)
     setIndoorSession(null)
     if (firstOutdoorIndex >= 0) jumpJourney(firstOutdoorIndex)
   }
@@ -1329,7 +1294,8 @@ export default function App() {
         </p>
       ) : dataMode ? (
         <p className="demo-hint">
-          Data source: <code>{dataMode}</code> · {hierarchy?.complexes.length ?? 0} complexes loaded
+          Data source: <code>{dataMode}</code> · {hierarchy?.complexes.length ?? 0} complexes loaded ·
+          Build Version: {buildVersionLabel()}
         </p>
       ) : null}
 
@@ -1566,55 +1532,6 @@ export default function App() {
 
       {result ? (
         <>
-          <div className="demo-phase-strip" aria-label="Journey phases">
-            {exitIndoorSteps.length > 0 && indoorMapReady('exit') ? (
-              <button
-                type="button"
-                className={indoorSession === 'exit' ? 'is-active phase-inside' : 'phase-inside'}
-                onClick={() => startIndoorNavigation('exit')}
-              >
-                Exit building
-                {` (${exitIndoorSteps.length})`}
-              </button>
-            ) : null}
-            {steps.some((s) => s.phase === 'drive' || s.phase === 'outdoor') ? (
-              <>
-                <button
-                  type="button"
-                  className={phase === 'drive' && !showIndoorNav ? 'is-active phase-drive' : 'phase-drive'}
-                  onClick={() => jumpToPhase('drive')}
-                >
-                  Drive
-                </button>
-                <button
-                  type="button"
-                  className={phase === 'walk' && !showIndoorNav ? 'is-active phase-walk' : 'phase-walk'}
-                  onClick={() => jumpToPhase('walk')}
-                >
-                  Walk
-                </button>
-              </>
-            ) : steps.some((s) => s.phase === 'walk') ? (
-              <button
-                type="button"
-                className={phase === 'walk' && !showIndoorNav ? 'is-active phase-walk' : 'phase-walk'}
-                onClick={() => jumpToPhase('walk')}
-              >
-                Walk outdoors
-              </button>
-            ) : null}
-            {enterIndoorSteps.length > 0 && indoorMapReady('enter') ? (
-              <button
-                type="button"
-                className={indoorSession === 'enter' ? 'is-active phase-inside' : 'phase-inside'}
-                onClick={() => startIndoorNavigation('enter')}
-              >
-                Inside to unit
-                {` (${enterIndoorSteps.length})`}
-              </button>
-            ) : null}
-          </div>
-
           {showOutdoorMap ? (
             <>
               <div className="demo-live-bar demo-live-bar--top">
@@ -1672,22 +1589,21 @@ export default function App() {
                     setJourneyIndex(0)
                   }}
                 />
-                {offerCampusKind ? (
-                  <div className="demo-campus-prompt" role="dialog" aria-label="Switch to campus navigation">
+                {nearCampusSwitch && !campusNav ? (
+                  <div className="demo-campus-prompt" role="dialog" aria-label="On Campus navigation">
                     <p className="demo-campus-prompt__kicker">Campus navigation</p>
-                    <strong>Switch to campus navigation</strong>
+                    <strong>On Campus navigation</strong>
                     <span>
-                      {offerCampusKind === 'exit'
-                        ? 'You are at the campus. Follow the campus paths when you leave the building.'
-                        : 'You are at the campus. Follow the campus paths to your destination.'}
+                      You are at {firstSavedPoint(result)?.name || 'the first saved point'}. Follow the
+                      campus route from here.
                     </span>
                     <div className="demo-campus-prompt__actions">
                       <button
                         type="button"
                         className="demo-indoor-next"
-                        onClick={() => startIndoorNavigation(offerCampusKind)}
+                        onClick={startCampusNavigation}
                       >
-                        Start campus navigation
+                        On Campus navigation
                       </button>
                       <button
                         type="button"
@@ -1695,7 +1611,6 @@ export default function App() {
                         onClick={() => {
                           campusDismissed.current = true
                           setNearCampusSwitch(false)
-                          if (offerCampusKind === 'exit') setExitIndoorDone(true)
                         }}
                       >
                         Not now

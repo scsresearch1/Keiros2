@@ -24,6 +24,7 @@ import {
   remainingInsidePath,
   resolveOutdoorLegs,
   lineOutsideThenSaved,
+  walkInsideOnSavedPoints,
   type OutdoorLeg,
 } from '../outdoorLegs'
 
@@ -1310,13 +1311,21 @@ export function OutdoorMap({
             continue
           }
           sources.add(seg.source)
-          const pinFrom = seg.path[0] ?? leg.from
-          const pinTo =
-            seg.mode === 'WALK' ? leg.to : (seg.path[seg.path.length - 1] ?? leg.to)
-          if (seg.mode === 'WALK') corridorWalk.push(...seg.path)
-          else corridorDrive.push(...seg.path)
+          const savedWalk = seg.mode === 'WALK' && storedPath.length > 1
+            ? walkInsideOnSavedPoints(plan.handoff ?? seg.path[0] ?? leg.from, storedPath)
+            : null
+          const drawn = savedWalk && savedWalk.length > 1 ? savedWalk : seg.path
+          if (savedWalk && savedWalk.length > 1) {
+            storedPainted = true
+            lastMileDone = true
+            sources.add('firebase-inside')
+          }
+          const pinFrom = drawn[0] ?? leg.from
+          const pinTo = drawn[drawn.length - 1] ?? leg.to
+          if (seg.mode === 'WALK') corridorWalk.push(...drawn)
+          else corridorDrive.push(...drawn)
           drawPath(
-            seg.path,
+            drawn,
             pinFrom,
             pinTo,
             seg.mode === 'WALK' ? 'walk-dots' : 'drive',

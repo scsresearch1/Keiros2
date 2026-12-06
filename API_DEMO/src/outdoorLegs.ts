@@ -239,6 +239,20 @@ export function enterMappedSidewalk(approach: LatLngLit[], stored: LatLngLit[]):
 }
 
 /**
+ * Walk after the car stops. Join the nearest saved point only when it is beside
+ * the stop. A longer straight line cuts across the building, so the line stays
+ * on the saved points.
+ */
+export function walkInsideOnSavedPoints(from: LatLngLit, stored: LatLngLit[], maxJoinM = 25): LatLngLit[] {
+  if (stored.length < 2) return stored.map((point) => ({ ...point }))
+  const joined = walkFromNearestMappedPoint(from, stored, 500)
+  if (!joined || joined.length < 2) return stored.map((point) => ({ ...point }))
+  // A long straight join is the roof cut. Draw the saved route from its first point.
+  if (metersBetween(joined[0], joined[1]) > maxJoinM) return stored.map((point) => ({ ...point }))
+  return joined
+}
+
+/**
  * Google only outside the saved route. Inside, the line is the saved points in order.
  * A traveler already among those points follows them from the nearest one.
  */
@@ -257,26 +271,31 @@ export function lineOutsideThenSaved(
     from.lat <= bounds.maxLat &&
     from.lng >= bounds.minLng &&
     from.lng <= bounds.maxLng
-  if (fromInside) return walkFromNearestMappedPoint(from, stored, 500) ?? stored.map((point) => ({ ...point }))
+  if (fromInside) return walkInsideOnSavedPoints(from, stored)
   const gate = stored[0]
   const out: LatLngLit[] = []
   const push = (point: LatLngLit) => {
     if (!out.length || metersBetween(out[out.length - 1], point) > 1.2) out.push({ ...point })
   }
-  if (approach && approach.length > 1) {
-    let bestI = 0
-    let bestD = Infinity
+  if (approach && approach.length > 1 && bounds) {
+    let cut = approach.length
     for (let i = 0; i < approach.length; i += 1) {
-      const distanceM = metersBetween(approach[i], gate)
-      if (distanceM < bestD) {
-        bestD = distanceM
-        bestI = i
+      const point = approach[i]
+      const inside =
+        point.lat >= bounds.minLat &&
+        point.lat <= bounds.maxLat &&
+        point.lng >= bounds.minLng &&
+        point.lng <= bounds.maxLng
+      if (inside || metersBetween(point, gate) <= 40) {
+        cut = i
+        break
       }
     }
-    for (const point of approach.slice(0, bestI + 1)) push(point)
-  } else {
+    for (const point of approach.slice(0, cut)) push(point)
+  } else if (!bounds) {
     push(from)
   }
+  // The saved route, from its first point. S1 is that first point.
   for (const point of stored) push(point)
   return out
 }
