@@ -11,9 +11,28 @@ import './App.css'
 type View = 'home' | 'login' | 'app'
 type LoginNotice = 'session' | null
 
+const ERP_USER_KEY = 'keiros-erp-email'
+
+function readStoredEmail() {
+  try {
+    return localStorage.getItem(ERP_USER_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function rememberEmail(email: string) {
+  try {
+    if (email) localStorage.setItem(ERP_USER_KEY, email)
+    else localStorage.removeItem(ERP_USER_KEY)
+  } catch {
+    /* ignore */
+  }
+}
+
 function App() {
-  const [view, setView] = useState<View>('home')
-  const [userEmail, setUserEmail] = useState('')
+  const [view, setView] = useState<View>(() => (readStoredEmail() ? 'app' : 'home'))
+  const [userEmail, setUserEmail] = useState(readStoredEmail)
   const [loginNotice, setLoginNotice] = useState<LoginNotice>(null)
 
   if (view === 'login') {
@@ -25,6 +44,7 @@ function App() {
           setView('home')
         }}
         onSuccess={(email) => {
+          rememberEmail(email)
           setUserEmail(email)
           setLoginNotice(null)
           setView('app')
@@ -46,6 +66,7 @@ function App() {
               } catch {
                 /* ignore */
               }
+              rememberEmail('')
               setUserEmail('')
               setLoginNotice(null)
               setView('home')
@@ -59,6 +80,7 @@ function App() {
               } catch {
                 /* ignore */
               }
+              rememberEmail('')
               setUserEmail('')
               setLoginNotice('session')
               setView('login')

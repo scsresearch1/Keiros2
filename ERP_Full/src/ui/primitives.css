@@ -215,6 +215,19 @@
   background: rgba(37, 99, 235, 0.05);
 }
 
+.k-table tbody tr.k-row-clickable {
+  cursor: pointer;
+}
+
+.k-table tbody tr.k-row-clickable:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: -2px;
+}
+
+.k-table tbody tr.k-row-live td:first-child {
+  box-shadow: inset 3px 0 0 #16a34a;
+}
+
 .k-table tbody tr.k-row-duplicate td {
   background: rgba(217, 119, 6, 0.12);
 }

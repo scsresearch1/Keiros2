@@ -1,8 +1,16 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import type { PageId } from '../app/nav'
+import {
+  buildAccessSessions,
+  openSessionInNewTab,
+  resolveSession,
+  typicalDwell,
+  type ResolvedSession,
+} from '../data/accessSessions'
 import type { DwellMetric, Tour } from '../data/erpData'
-import { useEntityMap, useErpData } from '../data/ErpDataProvider'
+import { useErpData } from '../data/ErpDataProvider'
 import { useLocationClock } from '../time/LocationClockProvider'
+import { ComplexSearch } from './ComplexSearch'
 import {
   ActionBar,
   Badge,
@@ -22,7 +30,6 @@ import './pages.css'
 type PageProps = { onNavigate?: (page: PageId) => void }
 type Tone = 'ok' | 'warn' | 'danger' | 'info' | 'neutral'
 type Period = 'Today' | '7 days' | '30 days' | 'Sep 1-4'
-type ChartMetric = 'Completion' | 'Sessions' | 'Duration'
 
 const PREVIEW_ROUTE_KEY = 'keiros.previewRouteId'
 const PERIODS: Period[] = ['Today', '7 days', '30 days', 'Sep 1-4']
@@ -117,103 +124,132 @@ function setPreviewRoute(routeId: string) {
   }
 }
 
-/* ─── Journey Tracking ─── */
-export function JourneyTrackingPage({ onNavigate }: PageProps) {
-  const { data, upsert } = useErpData()
-  const { sitePropertyById } = useEntityMap()
-  const rows = data.journeys
-  const [property, setProperty] = useState('All')
-  const [period, setPeriod] = useState<Period>('Sep 1-4')
-  const [query, setQuery] = useState('')
-  const [minCompletion, setMinCompletion] = useState(0)
-  const [metric, setMetric] = useState<ChartMetric>('Completion')
-  const [selected, setSelected] = useState('')
+function useNow(intervalMs = 1000) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), intervalMs)
+    return () => window.clearInterval(timer)
+  }, [intervalMs])
+  return now
+}
+
+function formatMinutes(min: number) {
+  const totalSec = Math.max(0, Math.round(min * 60))
+  if (totalSec < 60) return `${totalSec} sec`
+  const hours = Math.floor(totalSec / 3600)
+  const minutes = Math.floor((totalSec % 3600) / 60)
+  if (!hours) return `${minutes} min`
+  return minutes ? `${hours} h ${minutes} min` : `${hours} h`
+}
+
+function formatClock(min: number) {
+  const totalSec = Math.max(0, Math.round(min * 60))
+  const hours = Math.floor(totalSec / 3600)
+  const minutes = Math.floor((totalSec % 3600) / 60)
+  const seconds = totalSec % 60
+  if (hours) return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+  return `${minutes}:${String(seconds).padStart(2, '0')}`
+}
+
+function formatMinNumber(min: number) {
+  return (Math.round(min * 10) / 10).toFixed(1)
+}
+
+/* ─── Live Sessions ─── */
+export function JourneyTrackingPage(_props: PageProps) {
+  const { data } = useErpData()
+  const { formatDateTime } = useLocationClock()
+  const now = useNow()
+  const [propertyId, setPropertyId] = useState('all')
+  const [channel, setChannel] = useState<'All' | 'App' | 'API'>('All')
+  const [status, setStatus] = useState<'All' | 'Live' | 'Completed'>('All')
   const [notice, setNotice] = useState('')
 
-  const propertyOptions = useMemo(
-    () => ['All', ...Array.from(new Set(rows.map((j) => j.propertyName))).sort()],
-    [rows],
+  const blueprints = useMemo(
+    () =>
+      buildAccessSessions({
+        journeys: data.journeys,
+        routes: data.routes,
+        locations: data.locations,
+        tours: data.tours,
+        tenantActivity: data.tenantActivity,
+        apiClients: data.apiClients,
+      }),
+    [data.journeys, data.routes, data.locations, data.tours, data.tenantActivity, data.apiClients],
   )
 
-  const scale = periodScale(period)
+  const propertyOptions = useMemo(
+    () => [
+      { id: 'all', label: 'All properties', hint: 'Every site' },
+      ...data.siteProperties
+        .map((site) => ({ id: site.id, label: site.name, hint: site.city }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    ],
+    [data.siteProperties],
+  )
 
   const shown = useMemo(() => {
-    return rows
-      .filter(
-        (journey) =>
-          (property === 'All' || journey.propertyName === property) &&
-          journey.completionRate >= minCompletion &&
-          `${journey.propertyName} ${journey.routeName} ${journey.routeId}`
-            .toLowerCase()
-            .includes(query.trim().toLowerCase()),
-      )
-      .map((journey) => ({
-        ...journey,
-        sessions: Math.max(1, Math.round(journey.sessions * scale)),
-        avgDurationMin: Math.round(journey.avgDurationMin * (period === 'Today' ? 0.96 : 1) * 10) / 10,
-      }))
-  }, [rows, property, minCompletion, query, scale, period])
+    return blueprints
+      .map((session) => resolveSession(session, now))
+      .filter((session) => propertyId === 'all' || session.propertyId === propertyId)
+      .filter((session) => channel === 'All' || session.channel === channel)
+      .filter((session) => status === 'All' || session.status === status)
+      .sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'Live' ? -1 : 1
+        return b.startedAtMs - a.startedAtMs
+      })
+  }, [blueprints, now, propertyId, channel, status])
 
-  const current = shown.find((j) => j.id === selected) ?? shown[0] ?? null
-  const totalSessions = shown.reduce((sum, j) => sum + j.sessions, 0)
-  const weightedCompletion = totalSessions
-    ? Math.round(shown.reduce((sum, j) => sum + j.completionRate * j.sessions, 0) / totalSessions)
-    : 0
-  const avgDuration = shown.length
-    ? shown.reduce((sum, j) => sum + j.avgDurationMin, 0) / shown.length
-    : 0
-  const atRisk = shown.filter((j) => j.completionRate < 80).length
+  const live = shown.filter((session) => session.status === 'Live')
+  const completed = shown.filter((session) => session.status === 'Completed')
+  const appCount = shown.filter((session) => session.channel === 'App').length
+  const apiCount = shown.filter((session) => session.channel === 'API').length
+  const avg = shown.length ? shown.reduce((sum, session) => sum + session.durationMin, 0) / shown.length : 0
+  const longest = live.slice().sort((a, b) => b.durationMin - a.durationMin)[0] ?? null
+  const propertyLabel = propertyOptions.find((option) => option.id === propertyId)?.label ?? 'All properties'
 
-  const chartValues = shown.map((item) => {
-    if (metric === 'Sessions') return item.sessions
-    if (metric === 'Duration') return item.avgDurationMin
-    return item.completionRate
-  })
-
-  async function refresh() {
-    const next = rows.map((item) => ({
-      ...item,
-      sessions: item.sessions + Math.floor(Math.random() * 12),
-      completionRate: Math.min(99, Math.max(55, item.completionRate + (Math.random() > 0.5 ? 1 : -1))),
-      avgDurationMin: Math.round((item.avgDurationMin + (Math.random() * 0.4 - 0.2)) * 10) / 10,
-    }))
-    try {
-      await Promise.all(next.map((item) => upsert('journeys', item)))
-      flash(setNotice, 'Journey metrics refreshed.')
-    } catch {
-      flash(setNotice, 'Refresh could not be saved.')
-    }
+  function openPath(session: ResolvedSession) {
+    const tab = openSessionInNewTab(session.id)
+    if (!tab) flash(setNotice, 'Allow pop-ups to open the session path in a new tab.')
   }
 
   function exportReport() {
     downloadCsv(
-      `journey-tracking-${period}.csv`,
-      ['Property ID', 'Property', 'Route ID', 'Route', 'Sessions', 'Completion %', 'Avg duration (min)', 'Period'],
-      shown.map((j) => [
-        j.propertyId,
-        j.propertyName,
-        j.routeId,
-        j.routeName,
-        j.sessions,
-        j.completionRate,
-        j.avgDurationMin,
-        period,
+      'live-sessions.csv',
+      [
+        'Start',
+        'End',
+        'Property',
+        'Operator / Customer',
+        'Access',
+        'Duration',
+        'Status',
+        'Duration (min)',
+        'Route',
+      ],
+      shown.map((session) => [
+        formatDateTime(new Date(session.startedAtMs)),
+        session.endedAtMs ? formatDateTime(new Date(session.endedAtMs)) : 'In progress',
+        session.propertyName,
+        session.operatorName,
+        session.channel,
+        session.status === 'Live' ? formatClock(session.durationMin) : formatMinutes(session.durationMin),
+        session.status,
+        formatMinNumber(session.durationMin),
+        session.routeName,
       ]),
     )
-    flash(setNotice, `Exported ${shown.length} journey rows.`)
+    flash(setNotice, `Exported ${shown.length} sessions.`)
   }
-
-  const linkedRoute = current ? data.routes.find((r) => r.id === current.routeId) : null
-  const site = current ? sitePropertyById[current.propertyId] : null
 
   return (
     <>
       <PageHeader
-        title="Journey Tracking"
-        subtitle="Route starts, completions, and duration."
+        title="Live Sessions"
+        subtitle="Each App or API visit, with start, end, and time on site."
         actions={
           <ActionBar>
-            <button type="button" className="k-btn k-btn--ghost" onClick={() => void refresh()}>
+            <button type="button" className="k-btn k-btn--ghost" onClick={() => flash(setNotice, 'Session list updated.')}>
               Refresh
             </button>
             <button type="button" className="k-btn k-btn--ghost" onClick={exportReport} disabled={!shown.length}>
@@ -222,191 +258,355 @@ export function JourneyTrackingPage({ onNavigate }: PageProps) {
           </ActionBar>
         }
       />
-      <HelpNote title="Journey tracking">
-        Measure how often published routes are started and finished. Low completion usually means a
-        broken waypoint, unclear signage, or a Draft route still in the field. Export uses the
-        filtered rows currently on screen.
+      <HelpNote title="Session log">
+        One row is one visit. App rows are people using the tour app. API rows are integrations calling
+        navigation. Select a row to open the path, time at each stop, guided tour, and tenant visits in a new tab.
       </HelpNote>
       <KpiRow
         items={[
-          { label: 'Journeys', value: totalSessions.toLocaleString(), tone: 'info' },
-          { label: 'Completion', value: `${weightedCompletion}%`, tone: completionTone(weightedCompletion) },
-          { label: 'Avg duration', value: `${avgDuration.toFixed(1)} min` },
-          { label: 'At risk', value: atRisk, tone: atRisk ? 'warn' : 'ok' },
+          { label: 'Live now', value: live.length, tone: live.length ? 'ok' : 'neutral', hint: 'Still on site' },
+          { label: 'Completed', value: completed.length, hint: 'Finished visits' },
+          { label: 'Average time', value: `${formatMinNumber(avg)} min`, hint: propertyLabel },
+          { label: 'App', value: appCount, tone: 'info', hint: 'Tour app' },
+          { label: 'API', value: apiCount, hint: 'Integrations' },
         ]}
       />
+      <p className="k-session-summary">
+        {shown.length
+          ? `${live.length} ${live.length === 1 ? 'visit is' : 'visits are'} still in progress and ${completed.length} ${completed.length === 1 ? 'has' : 'have'} finished. Average time on site is ${formatMinNumber(avg)} min.`
+          : 'No visits match these filters.'}
+        {longest ? ` Longest live visit: ${longest.operatorName} at ${longest.propertyName} (${formatClock(longest.durationMin)}).` : ''}
+      </p>
       {notice ? <p className="k-inline-notice">{notice}</p> : null}
       <Toolbar>
-        <input
-          className="k-search"
-          placeholder="Search property or route"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
+        <ComplexSearch
+          label="Property"
+          placeholder="Search property"
+          emptyText="No properties match"
+          value={propertyId === 'all' ? 'all' : propertyId}
+          options={propertyOptions}
+          onChange={(id) => setPropertyId(id || 'all')}
         />
-        <Select label="Property" value={property} onChange={setProperty} options={propertyOptions} />
-        <Select label="Period" value={period} onChange={(v) => setPeriod(v as Period)} options={PERIODS} />
-        <label className="k-range">
-          Min completion
-          <input
-            type="range"
-            min={0}
-            max={95}
-            step={5}
-            value={minCompletion}
-            onChange={(e) => setMinCompletion(Number(e.target.value))}
-          />
-          <strong>{minCompletion}%</strong>
-        </label>
-        <button type="button" className="k-btn k-btn--ghost" onClick={() => onNavigate?.('routes')}>
-          Routes
-        </button>
+        <Select label="Access" value={channel} onChange={(value) => setChannel(value as 'All' | 'App' | 'API')} options={['All', 'App', 'API']} />
+        <Select
+          label="Status"
+          value={status}
+          onChange={(value) => setStatus(value as 'All' | 'Live' | 'Completed')}
+          options={['All', 'Live', 'Completed']}
+        />
+        <span className="k-toolbar__meta">{shown.length} visits</span>
       </Toolbar>
 
       <div className="k-page-grid k-page-grid--wide">
-        <Panel
-          title={`${metric} by route`}
-          actions={
-            <div className="k-segment">
-              {(['Completion', 'Sessions', 'Duration'] as ChartMetric[]).map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  className={metric === option ? 'is-active' : ''}
-                  onClick={() => setMetric(option)}
-                >
-                  {option}
-                </button>
+        <Panel title="Live visits">
+          {live.length ? (
+            <div className="k-stat-stack">
+              {live.slice(0, 5).map((session) => (
+                <div key={session.id}>
+                  <span>
+                    {session.operatorName}
+                    <br />
+                    {session.propertyName}
+                  </span>
+                  <strong>{formatClock(session.durationMin)}</strong>
+                </div>
               ))}
             </div>
-          }
-        >
-          {shown.length ? (
-            <MiniBars
-              values={chartValues}
-              labels={shown.map((item) => item.routeName.split(' ')[0] || item.propertyName.split(' ')[0])}
-            />
           ) : (
-            <EmptyHint text="No journeys match the filters." />
+            <EmptyHint text="No live visits in this view." />
           )}
         </Panel>
-        <Panel title="Period snapshot">
+        <Panel title="Access mix">
           <div className="k-stat-stack">
             <div>
-              <span>Window</span>
-              <strong>{period}</strong>
+              <span>App average</span>
+              <strong>
+                {appCount
+                  ? `${formatMinNumber(
+                      shown.filter((session) => session.channel === 'App').reduce((sum, session) => sum + session.durationMin, 0) /
+                        appCount,
+                    )} min`
+                  : '—'}
+              </strong>
             </div>
             <div>
-              <span>Routes in view</span>
-              <strong>{shown.length}</strong>
+              <span>API average</span>
+              <strong>
+                {apiCount
+                  ? `${formatMinNumber(
+                      shown.filter((session) => session.channel === 'API').reduce((sum, session) => sum + session.durationMin, 0) /
+                        apiCount,
+                    )} min`
+                  : '—'}
+              </strong>
             </div>
             <div>
-              <span>Scale factor</span>
-              <strong>×{scale.toFixed(2)}</strong>
+              <span>Properties</span>
+              <strong>{new Set(shown.map((session) => session.propertyId)).size}</strong>
             </div>
           </div>
         </Panel>
       </div>
 
-      <SplitView
-        left={
-          <Panel title="Journey detail">
-            {shown.length === 0 ? (
-              <EmptyHint text="No journeys match." />
-            ) : (
-              <DataTable
-                columns={['Property', 'Route', 'Sessions', 'Completion', 'Avg duration', '']}
-                rows={shown.map((journey) => [
-                  journey.propertyName,
-                  journey.routeName,
-                  journey.sessions.toLocaleString(),
-                  <Badge key={journey.id} tone={completionTone(journey.completionRate)}>
-                    {journey.completionRate}%
-                  </Badge>,
-                  `${journey.avgDurationMin} min`,
-                  <button
-                    key={`o-${journey.id}`}
-                    type="button"
-                    className="k-link-btn"
-                    onClick={() => setSelected(journey.id)}
-                  >
-                    Open
-                  </button>,
-                ])}
-              />
-            )}
-          </Panel>
-        }
-        right={
-          <Panel title="Selected journey">
-            {!current ? (
-              <EmptyHint text="Select a journey." />
-            ) : (
-              <>
-                <div className="k-detail-list">
-                  <div>
-                    <span>Property</span>
-                    <strong>{current.propertyName}</strong>
-                  </div>
-                  <div>
-                    <span>Property ID</span>
-                    <code className="k-code">{current.propertyId}</code>
-                  </div>
-                  <div>
-                    <span>Route</span>
-                    <strong>{current.routeName}</strong>
-                  </div>
-                  <div>
-                    <span>Route ID</span>
-                    <code className="k-code">{current.routeId}</code>
-                  </div>
-                  <div>
-                    <span>Sessions</span>
-                    <strong>{current.sessions.toLocaleString()}</strong>
-                  </div>
-                  <div>
-                    <span>Completion</span>
-                    <Badge tone={completionTone(current.completionRate)}>{current.completionRate}%</Badge>
-                  </div>
-                  <div>
-                    <span>Avg duration</span>
-                    <strong>{current.avgDurationMin} min</strong>
-                  </div>
-                  <div>
-                    <span>Route status</span>
-                    <strong>{linkedRoute?.status ?? '—'}</strong>
-                  </div>
-                  <div>
-                    <span>Site kind</span>
-                    <strong>{site?.kind ?? '—'}</strong>
-                  </div>
-                </div>
-                <ActionBar>
-                  <button
-                    type="button"
-                    className="k-btn k-btn--primary"
-                    onClick={() => {
-                      setPreviewRoute(current.routeId)
-                      onNavigate?.('route-preview')
-                    }}
-                  >
-                    Route preview
-                  </button>
-                  <button
-                    type="button"
-                    className="k-btn k-btn--ghost"
-                    onClick={() => {
-                      setPreviewRoute(current.routeId)
-                      onNavigate?.('routes')
-                    }}
-                  >
-                    Edit route
-                  </button>
-                </ActionBar>
-              </>
-            )}
-          </Panel>
+      <Panel title="Session log">
+        {shown.length === 0 ? (
+          <EmptyHint text="No visits match these filters." />
+        ) : (
+          <DataTable
+            columns={[
+              'Start',
+              'End',
+              'Property',
+              'Operator / Customer',
+              'Access',
+              'Duration',
+              'Status',
+              'Duration (min)',
+            ]}
+            rowClassNames={shown.map((session) => (session.status === 'Live' ? 'k-row-live' : ''))}
+            onRowClick={(index) => {
+              const session = shown[index]
+              if (session) openPath(session)
+            }}
+            rows={shown.map((session) => [
+              <span key={`${session.id}-s`} className="k-nowrap">
+                {formatDateTime(new Date(session.startedAtMs))}
+              </span>,
+              <span key={`${session.id}-e`} className="k-nowrap">
+                {session.endedAtMs ? formatDateTime(new Date(session.endedAtMs)) : 'In progress'}
+              </span>,
+              session.propertyName,
+              session.operatorName,
+              <Badge key={`${session.id}-c`} tone={session.channel === 'App' ? 'info' : 'neutral'}>
+                {session.channel}
+              </Badge>,
+              session.status === 'Live' ? formatClock(session.durationMin) : formatMinutes(session.durationMin),
+              <Badge key={`${session.id}-st`} tone={session.status === 'Live' ? 'ok' : 'neutral'}>
+                {session.status}
+              </Badge>,
+              formatMinNumber(session.durationMin),
+            ])}
+          />
+        )}
+      </Panel>
+    </>
+  )
+}
+
+export function SessionPathPage({ sessionId, onNavigate }: PageProps & { sessionId: string }) {
+  const { data } = useErpData()
+  const { formatDateTime } = useLocationClock()
+  const now = useNow()
+
+  const session = useMemo(() => {
+    const match = buildAccessSessions({
+      journeys: data.journeys,
+      routes: data.routes,
+      locations: data.locations,
+      tours: data.tours,
+      tenantActivity: data.tenantActivity,
+      apiClients: data.apiClients,
+    }).find((item) => item.id === sessionId)
+    return match ? resolveSession(match, now) : null
+  }, [data, sessionId, now])
+
+  const dwellRows = data.dwellMetrics.filter((metric) => metric.propertyId === session?.propertyId)
+  const tenants = data.tenantActivity.filter((item) => item.propertyId === session?.propertyId)
+  const tour = data.tours.find((item) => item.id === session?.tourId) ?? null
+  const latestStop = session ? session.stops[Math.max(0, session.reachedCount - 1)] : null
+
+  if (!session) {
+    return (
+      <>
+        <PageHeader title="Session path" subtitle="This visit is not in the current session log." />
+        <EmptyHint text="The session id does not match a visit." />
+        <ActionBar>
+          <button type="button" className="k-btn k-btn--ghost" onClick={() => onNavigate?.('journey-tracking')}>
+            Live sessions
+          </button>
+        </ActionBar>
+      </>
+    )
+  }
+
+  const timeOnStops = session.stopDwellMin.reduce<number>((sum, value) => sum + (value ?? 0), 0)
+
+  return (
+    <>
+      <PageHeader
+        title={session.operatorName}
+        subtitle={`${session.propertyName} · ${session.routeName}`}
+        actions={
+          <ActionBar>
+            <button type="button" className="k-btn k-btn--ghost" onClick={() => onNavigate?.('journey-tracking')}>
+              Live sessions
+            </button>
+            <button
+              type="button"
+              className="k-btn k-btn--ghost"
+              onClick={() => {
+                setPreviewRoute(session.routeId)
+                onNavigate?.('route-preview')
+              }}
+            >
+              Route preview
+            </button>
+          </ActionBar>
         }
       />
+      <KpiRow
+        items={[
+          { label: 'Status', value: session.status, tone: session.status === 'Live' ? 'ok' : 'neutral' },
+          { label: 'Duration', value: `${formatMinNumber(session.durationMin)} min`, hint: formatMinutes(session.durationMin) },
+          { label: 'Stops reached', value: `${session.reachedCount} of ${session.stops.length}` },
+          { label: 'Access', value: session.channel, tone: session.channel === 'App' ? 'info' : 'neutral', hint: session.apiClientName ?? 'Tour app' },
+        ]}
+      />
+      <p className="k-session-summary">
+        {session.status === 'Live'
+          ? `${session.operatorName} is still on site at ${latestStop?.name ?? session.propertyName}. Time so far ${formatClock(session.durationMin)}.`
+          : `${session.operatorName} finished this visit in ${formatMinutes(session.durationMin)}, with ${formatMinNumber(timeOnStops)} min recorded at stops.`}
+      </p>
+
+      <Panel title="Visit">
+        <div className="k-detail-list">
+          <div>
+            <span>Start</span>
+            <strong>{formatDateTime(new Date(session.startedAtMs))}</strong>
+          </div>
+          <div>
+            <span>End</span>
+            <strong>{session.endedAtMs ? formatDateTime(new Date(session.endedAtMs)) : 'In progress'}</strong>
+          </div>
+          <div>
+            <span>Property</span>
+            <strong>{session.propertyName}</strong>
+          </div>
+          <div>
+            <span>Operator / customer</span>
+            <strong>{session.operatorName}</strong>
+          </div>
+          <div>
+            <span>Access</span>
+            <strong>{session.channel === 'API' ? `API · ${session.apiClientName ?? 'Integration'}` : 'App'}</strong>
+          </div>
+          <div>
+            <span>Route</span>
+            <strong>{session.routeName}</strong>
+          </div>
+          <div>
+            <span>Duration (min)</span>
+            <strong>{formatMinNumber(session.durationMin)}</strong>
+          </div>
+        </div>
+      </Panel>
+
+      <Panel title="Path">
+        <ol className="k-path">
+          {session.stops.map((stop, index) => {
+            const dwell = session.stopDwellMin[index]
+            const state = dwell == null ? 'ahead' : index === session.reachedCount - 1 && session.status === 'Live' ? 'live' : 'done'
+            const arrived = new Date(session.startedAtMs + session.stops.slice(0, index).reduce((sum, item) => sum + item.plannedMin, 0) * 60_000)
+            return (
+              <li key={`${stop.locationId}-${index}`} className={`k-path__item is-${state}`}>
+                <span className="k-path__dot" aria-hidden />
+                <div>
+                  <div className="k-path__name">{stop.name}</div>
+                  <div className="k-path__meta">
+                    {[stop.buildingName, stop.floorLabel].filter(Boolean).join(' · ') || 'On site'}
+                    {state === 'ahead' ? ' · Not reached' : ` · Arrived ${formatDateTime(arrived)}`}
+                  </div>
+                </div>
+                <div className="k-path__time">{dwell == null ? '—' : formatMinutes(dwell)}</div>
+              </li>
+            )
+          })}
+        </ol>
+      </Panel>
+
+      <div className="k-page-grid k-session-grid">
+        <Panel title="Time at each stop">
+          <DataTable
+            columns={['Stop', 'This visit', 'Typical', 'Peak']}
+            rows={session.stops.map((stop, index) => {
+              const dwell = session.stopDwellMin[index]
+              const typical = typicalDwell(dwellRows, session.propertyId, stop.name)
+              return [
+                stop.name,
+                dwell == null ? 'Not reached' : formatMinutes(dwell),
+                typical ? `${typical.avgDwellMin} min` : '—',
+                typical?.peakHour ?? '—',
+              ]
+            })}
+          />
+          {!dwellRows.length ? <EmptyHint text="No zone history is stored for this property." /> : null}
+        </Panel>
+        <Panel title="Guided tour">
+          {tour && session.tourName ? (
+            <div className="k-detail-list">
+              <div>
+                <span>Tour</span>
+                <strong>{session.tourName}</strong>
+              </div>
+              <div>
+                <span>This visit</span>
+                <strong>
+                  {session.status === 'Completed' ? 'Finished' : 'In progress'} · {session.reachedCount} stops
+                </strong>
+              </div>
+              <div>
+                <span>Usual steps</span>
+                <strong>{tour.avgSteps}</strong>
+              </div>
+              <div>
+                <span>Tour starts</span>
+                <strong>{tour.starts.toLocaleString()}</strong>
+              </div>
+              <div>
+                <span>Tour completions</span>
+                <strong>{tour.completions.toLocaleString()}</strong>
+              </div>
+              <div>
+                <span>Completion</span>
+                <Badge tone={completionTone(safeRate(tour.completions, tour.starts))}>
+                  {safeRate(tour.completions, tour.starts)}%
+                </Badge>
+              </div>
+            </div>
+          ) : (
+            <EmptyHint text="No guided tour is linked to this property." />
+          )}
+        </Panel>
+        <Panel title="Tenant visits">
+          {tenants.length ? (
+            <div className="k-detail-list">
+              {tenants.map((tenant) => {
+                const here =
+                  latestStop &&
+                  (latestStop.name.toLowerCase().includes(tenant.topDestination.toLowerCase()) ||
+                    tenant.topDestination.toLowerCase().includes(latestStop.name.toLowerCase()))
+                return (
+                  <div key={tenant.id}>
+                    <span>
+                      {tenant.tenant}
+                      <br />
+                      {tenant.topDestination}
+                      {here ? ' · On this visit' : ''}
+                    </span>
+                    <strong>
+                      {tenant.visits.toLocaleString()} visits
+                      <br />
+                      {tenant.lastVisit}
+                    </strong>
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <EmptyHint text="No tenant visits are recorded for this property." />
+          )}
+        </Panel>
+      </div>
     </>
   )
 }
@@ -530,8 +730,8 @@ export function DwellTimePage({ onNavigate }: PageProps) {
   return (
     <>
       <PageHeader
-        title="Dwell-Time"
-        subtitle="Zone occupancy and visit duration — includes live Tour App telemetry."
+        title="Time on site"
+        subtitle="How long people stay in each zone, including live tour app updates."
         actions={
           <ActionBar>
             <button type="button" className="k-btn k-btn--ghost" onClick={() => void refresh()} disabled={loading}>
@@ -546,7 +746,7 @@ export function DwellTimePage({ onNavigate }: PageProps) {
           </ActionBar>
         }
       />
-      <HelpNote title="Dwell-time">
+      <HelpNote title="Time on site">
         Tour App posts dwell enter / heartbeat / leave to <code>POST /api/v1/tracking/dwell</code>. This page
         auto-refreshes every 5s from Firestore. Live rows show current zone dwell seconds and active visitors.
         {lastRefresh ? ` Last refresh ${lastRefresh}.` : ''}
@@ -840,7 +1040,7 @@ export function TourActivityPage({ onNavigate }: PageProps) {
   return (
     <>
       <PageHeader
-        title="Tour Activity"
+        title="Guided tours"
         subtitle="Guided tour starts and completion."
         actions={
           <ActionBar>
@@ -853,7 +1053,7 @@ export function TourActivityPage({ onNavigate }: PageProps) {
           </ActionBar>
         }
       />
-      <HelpNote title="Tour activity">
+      <HelpNote title="Guided tours">
         Guided tours are curated paths (distinct from free-form routes). Track starts vs completions
         to spot drop-off; create a tour here for planning, then wire waypoints in Route Management.
       </HelpNote>
@@ -1096,15 +1296,15 @@ export function TenantActivityPage({ onNavigate }: PageProps) {
   return (
     <>
       <PageHeader
-        title="Tenant Activity"
-        subtitle="Tenant visits and destination demand."
+        title="Tenant visits"
+        subtitle="Tenant visits and where people go most often."
         actions={
           <button type="button" className="k-btn k-btn--ghost" onClick={exportCsv} disabled={!shown.length}>
             Export CSV
           </button>
         }
       />
-      <HelpNote title="Tenant activity">
+      <HelpNote title="Tenant visits">
         Demand by tenant and top indoor destination. Period scales visit volume; raise Minimum visits
         to hide noise. Full anonymization replaces tenant names in the UI and CSV.
       </HelpNote>

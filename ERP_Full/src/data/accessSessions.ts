@@ -1,0 +1,279 @@
+import type { ApiClient, DwellMetric, Journey, MapLocation, Route, TenantActivity, Tour } from './schema'
+
+export type AccessChannel = 'App' | 'API'
+export type AccessStatus = 'Live' | 'Completed'
+
+export type PathStop = {
+  locationId: string
+  name: string
+  floorLabel: string
+  buildingName: string
+  plannedMin: number
+}
+
+export type AccessSession = {
+  id: string
+  channel: AccessChannel
+  propertyId: string
+  propertyName: string
+  operatorName: string
+  routeId: string
+  routeName: string
+  plannedMin: number
+  /** Elapsed minutes when a live visit is first observed. */
+  seedElapsedMin: number
+  live: boolean
+  /** Set for finished visits. Live visits resolve a shared start time. */
+  startedAt: string | null
+  stops: PathStop[]
+  tourId: string | null
+  tourName: string | null
+  tourSteps: number
+  tenantId: string | null
+  tenantName: string | null
+  tenantDestination: string | null
+  apiClientId: string | null
+  apiClientName: string | null
+}
+
+export type ResolvedSession = AccessSession & {
+  status: AccessStatus
+  startedAtMs: number
+  endedAtMs: number | null
+  durationMin: number
+  reachedCount: number
+  /** Minutes spent at each stop. Null means the visitor has not reached it. */
+  stopDwellMin: Array<number | null>
+}
+
+const ANCHOR_KEY = 'keiros.liveSessionStarts.v2'
+const HASH_PREFIX = '#session='
+
+const APP_CUSTOMERS = [
+  'Maya Chen',
+  'Jordan Hale',
+  'Priya Shah',
+  'Luis Ortega',
+  'Elena Vogel',
+  'Samir Adeyemi',
+  'Nora Blake',
+  'Chris Dalton',
+  'Helen Cho',
+  'Andre Silva',
+  'Ruth Keller',
+  'Owen Brooks',
+]
+
+type SessionSource = {
+  journeys: Journey[]
+  routes: Route[]
+  locations: MapLocation[]
+  tours: Tour[]
+  tenantActivity: TenantActivity[]
+  apiClients: ApiClient[]
+}
+
+function hash(value: string) {
+  let h = 2166136261
+  for (let i = 0; i < value.length; i += 1) {
+    h ^= value.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return h >>> 0
+}
+
+function allocate(total: number, weights: number[]) {
+  const sum = weights.reduce((acc, weight) => acc + weight, 0) || 1
+  const raw = weights.map((weight) => Math.round(((total * weight) / sum) * 10) / 10)
+  const drift = Math.round((total - raw.reduce((acc, value) => acc + value, 0)) * 10) / 10
+  raw[raw.length - 1] = Math.max(0.1, Math.round((raw[raw.length - 1] + drift) * 10) / 10)
+  return raw
+}
+
+function buildStops(route: Route | undefined, locations: MapLocation[], propertyId: string, plannedMin: number, seed: number): PathStop[] {
+  const onSite = locations.filter((location) => location.propertyId === propertyId)
+  const byId = new Map(onSite.map((location) => [location.id, location]))
+  const from = route ? byId.get(route.fromLocationId) : undefined
+  const to = route ? byId.get(route.toLocationId) : undefined
+  const used = new Set([from?.id, to?.id].filter((id): id is string => Boolean(id)))
+  const pool = onSite.filter((location) => !used.has(location.id))
+  const midCount = Math.min(3, pool.length, Math.max(0, (route?.waypoints ?? 4) - 2))
+  const bag = [...pool]
+  const mids: MapLocation[] = []
+  let cursor = seed
+  for (let i = 0; i < midCount && bag.length; i += 1) {
+    cursor = (Math.imul(cursor, 1664525) + 1013904223) >>> 0
+    const index = cursor % bag.length
+    const [next] = bag.splice(index, 1)
+    if (next) mids.push(next)
+  }
+  const chain = [from, ...mids, to].filter((location): location is MapLocation => Boolean(location))
+  if (chain.length >= 2) {
+    const weights = chain.map((_, index) => (index === chain.length - 1 ? 2.4 : 1))
+    const minutes = allocate(plannedMin, weights)
+    return chain.map((location, index) => ({
+      locationId: location.id,
+      name: location.name,
+      floorLabel: location.floorLabel,
+      buildingName: location.buildingName,
+      plannedMin: minutes[index] ?? 0.1,
+    }))
+  }
+
+  const labels = (route?.name ?? 'Entry to destination').split(/\s+to\s+/i).map((part) => part.trim()).filter(Boolean)
+  const names = labels.length >= 2 ? labels : ['Entry', 'Destination']
+  const minutes = allocate(plannedMin, names.map((_, index) => (index === names.length - 1 ? 2 : 1)))
+  return names.map((name, index) => ({
+    locationId: index === 0 ? route?.fromLocationId ?? '' : route?.toLocationId ?? '',
+    name,
+    floorLabel: '',
+    buildingName: '',
+    plannedMin: minutes[index] ?? 0.1,
+  }))
+}
+
+export function buildAccessSessions(source: SessionSource): AccessSession[] {
+  const routes = new Map(source.routes.map((route) => [route.id, route]))
+  const clients = source.apiClients.filter((client) => client.status === 'Active')
+  const sessions: AccessSession[] = []
+  let sequence = 1
+
+  source.journeys.forEach((journey, index) => {
+    const route = routes.get(journey.routeId)
+    const tour = source.tours.find((item) => item.propertyId === journey.propertyId) ?? null
+    const tenant = source.tenantActivity.find((item) => item.propertyId === journey.propertyId) ?? null
+    ;(['App', 'API'] as const).forEach((channel) => {
+      const id = `as-${String(sequence).padStart(3, '0')}`
+      sequence += 1
+      const live = index < 6 && (channel === 'App' ? index % 2 === 0 : index % 2 === 1)
+      const spread = hash(id) % 100
+      const nudge = Math.min(8, Math.max(0, journey.avgDurationMin))
+      const plannedMin =
+        channel === 'API'
+          ? Math.round((4 + (spread % 12) + nudge) * 10) / 10
+          : Math.round((10 + (spread % 26) + nudge) * 10) / 10
+      const client = channel === 'API' ? clients[index % Math.max(clients.length, 1)] : undefined
+      const startedMs =
+        Date.UTC(2026, 11, 8, 12, 30, 0) - ((index * 53 + (channel === 'API' ? 17 : 0)) % 540) * 60_000
+      sessions.push({
+        id,
+        channel,
+        propertyId: journey.propertyId,
+        propertyName: journey.propertyName,
+        operatorName: channel === 'App' ? APP_CUSTOMERS[index % APP_CUSTOMERS.length] : client?.name ?? 'API client',
+        routeId: journey.routeId,
+        routeName: journey.routeName,
+        plannedMin,
+        seedElapsedMin: Math.round(plannedMin * (0.28 + (spread % 35) / 100) * 10) / 10,
+        live,
+        startedAt: live ? null : new Date(startedMs).toISOString(),
+        stops: buildStops(route, source.locations, journey.propertyId, plannedMin, hash(id)),
+        tourId: tour?.id ?? null,
+        tourName: tour?.tourName ?? null,
+        tourSteps: tour?.avgSteps ?? 0,
+        tenantId: tenant?.id ?? null,
+        tenantName: tenant?.tenant ?? null,
+        tenantDestination: tenant?.topDestination ?? null,
+        apiClientId: client?.id ?? null,
+        apiClientName: client?.name ?? null,
+      })
+    })
+  })
+
+  return sessions
+}
+
+function readAnchor(id: string, seedElapsedMin: number, nowMs: number) {
+  try {
+    const raw = localStorage.getItem(ANCHOR_KEY)
+    const map = raw ? (JSON.parse(raw) as Record<string, number>) : {}
+    const existing = map[id]
+    if (typeof existing === 'number' && Number.isFinite(existing)) return existing
+    const start = nowMs - seedElapsedMin * 60_000
+    map[id] = start
+    localStorage.setItem(ANCHOR_KEY, JSON.stringify(map))
+    return start
+  } catch {
+    return nowMs - seedElapsedMin * 60_000
+  }
+}
+
+export function resolveSession(session: AccessSession, nowMs: number): ResolvedSession {
+  if (!session.live) {
+    const startedAtMs = Date.parse(session.startedAt ?? '') || nowMs
+    return {
+      ...session,
+      status: 'Completed',
+      startedAtMs,
+      endedAtMs: startedAtMs + session.plannedMin * 60_000,
+      durationMin: session.plannedMin,
+      reachedCount: session.stops.length,
+      stopDwellMin: session.stops.map((stop) => stop.plannedMin),
+    }
+  }
+
+  const startedAtMs = readAnchor(session.id, session.seedElapsedMin, nowMs)
+  const durationMin = Math.max(0.1, (nowMs - startedAtMs) / 60_000)
+  const stopDwellMin: Array<number | null> = session.stops.map(() => null)
+  let remain = durationMin
+  let reachedCount = 0
+  for (let index = 0; index < session.stops.length; index += 1) {
+    const planned = session.stops[index]?.plannedMin ?? 0.1
+    const last = index === session.stops.length - 1
+    if (last || remain <= planned) {
+      stopDwellMin[index] = Math.max(0.1, Math.round(remain * 10) / 10)
+      reachedCount = index + 1
+      break
+    }
+    stopDwellMin[index] = planned
+    remain = Math.round((remain - planned) * 10) / 10
+    reachedCount = index + 1
+  }
+  if (!reachedCount && session.stops.length) {
+    stopDwellMin[0] = Math.round(durationMin * 10) / 10
+    reachedCount = 1
+  }
+
+  return {
+    ...session,
+    status: 'Live',
+    startedAtMs,
+    endedAtMs: null,
+    durationMin,
+    reachedCount,
+    stopDwellMin,
+  }
+}
+
+export function readSessionIdFromHash() {
+  const hash = window.location.hash
+  if (!hash.startsWith(HASH_PREFIX)) return null
+  try {
+    const id = decodeURIComponent(hash.slice(HASH_PREFIX.length)).trim()
+    return id || null
+  } catch {
+    return null
+  }
+}
+
+export function openSessionInNewTab(id: string) {
+  const url = new URL(window.location.href)
+  url.hash = `session=${encodeURIComponent(id)}`
+  return window.open(url.toString(), '_blank')
+}
+
+export function clearSessionHash() {
+  if (!window.location.hash.startsWith(HASH_PREFIX)) return
+  window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
+}
+
+export function typicalDwell(metrics: DwellMetric[], propertyId: string, stopName: string) {
+  const name = stopName.toLowerCase()
+  return (
+    metrics.find((metric) => {
+      if (metric.propertyId !== propertyId) return false
+      const zone = metric.zone.toLowerCase()
+      return zone.includes(name) || name.includes(zone)
+    }) ?? null
+  )
+}

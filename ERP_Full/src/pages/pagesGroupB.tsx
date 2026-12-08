@@ -9,6 +9,7 @@ export {
 } from './mobileAccessPages'
 export {
   JourneyTrackingPage,
+  SessionPathPage,
   DwellTimePage,
   TourActivityPage,
   TenantActivityPage,

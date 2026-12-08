@@ -87,7 +87,7 @@ const REPORT_TYPES = [
   { id: 'mapping', label: 'Mapping progress', desc: 'Floor coverage and queue status.', page: 'mapping-quality' as PageId },
   { id: 'routing', label: 'Routing performance', desc: 'Route completion and duration.', page: 'journey-tracking' as PageId },
   { id: 'mobile', label: 'Mobile usage', desc: 'Downloads, sessions, code scans.', page: 'mobile-sessions' as PageId },
-  { id: 'dwell', label: 'Dwell time', desc: 'Zone visits and peak hours.', page: 'dwell-time' as PageId },
+  { id: 'dwell', label: 'Time on site', desc: 'Zone visits and peak hours.', page: 'dwell-time' as PageId },
   { id: 'api', label: 'API usage', desc: 'Requests, errors, latency.', page: 'api-usage' as PageId },
   { id: 'readiness', label: 'Property readiness', desc: 'Readiness scores by property.', page: 'properties' as PageId },
 ] as const
@@ -924,7 +924,7 @@ export function SettingsPage({ onNavigate }: PageProps) {
             Mobile sessions
           </button>
           <button type="button" className="k-btn k-btn--ghost" onClick={() => onNavigate?.('dwell-time')}>
-            Dwell-time
+            Time on site
           </button>
         </ActionBar>
       </Panel>

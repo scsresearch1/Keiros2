@@ -27,6 +27,7 @@ export type PageId =
   | 'mobile-downloads'
   | 'mobile-sessions'
   | 'journey-tracking'
+  | 'session-path'
   | 'dwell-time'
   | 'tour-activity'
   | 'tenant-activity'
@@ -111,12 +112,7 @@ export const navGroups: NavGroup[] = [
   },
   {
     title: 'Analytics',
-    items: [
-      { id: 'journey-tracking', label: 'Journey Tracking' },
-      { id: 'dwell-time', label: 'Dwell-Time' },
-      { id: 'tour-activity', label: 'Tour Activity' },
-      { id: 'tenant-activity', label: 'Tenant Activity' },
-    ],
+    items: [{ id: 'journey-tracking', label: 'Live Sessions' }],
   },
   {
     title: 'API & Integrations',
@@ -153,6 +149,10 @@ export const pageTitles: Record<PageId, string> = {
   ) as Record<PageId, string>),
   'property-form': 'Complexes',
   'property-detail': 'Complexes',
+  'session-path': 'Session path',
+  'dwell-time': 'Time on site',
+  'tour-activity': 'Guided tours',
+  'tenant-activity': 'Tenant visits',
 }
 
 const ALL_PAGE_IDS = new Set<string>([

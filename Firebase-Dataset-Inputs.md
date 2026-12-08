@@ -30,6 +30,7 @@ Canonical types: `ERP_Full/src/data/schema.ts` · runtime indexes: `entityMap.ts
 | Approval, MapDownload | `mapVersionId` → MapVersion |
 | CodeUsage | `propertyCodeId` → PropertyCode |
 | Journey | `routeId` → Route |
+| Access session (read model) | `propertyId`, `routeId`; optional `tourId`, `tenantId`, `apiClientId` |
 | Correction, DwellMetric, TenantActivity.topDestination | `locationId` |
 | Route endpoints | `fromLocationId` / `toLocationId` |
 | User | `organizationId`, `roleId` |
@@ -336,20 +337,39 @@ Tour App validates via `POST /api/v1/access/validate` (API key + `maps:read`). S
 | status | State | enum | yes | Active \| Idle \| Ended |
 | startedAt | Started | datetime | yes | |
 
-### Journey Tracking · collection hint: `journeys` (aggregated from route sessions)
+### Live Sessions · collection hint: `access_sessions` (one row per App or API visit)
+| key | label | type | req | notes |
+|-----|-------|------|-----|-------|
+| propertyId | Property | ref | yes | → siteProperties |
+| routeId | Route | ref | yes | → routes |
+| propertyName | Property | string | yes | display cache |
+| operatorName | Operator / customer | string | yes | person on App; API client name on API |
+| channel | Access | enum | yes | App \| API |
+| status | Status | enum | yes | Live \| Completed |
+| startedAt | Start | datetime | yes | |
+| endedAt | End | datetime | no | empty while Live |
+| durationMin | Duration (min) | number | system | ticks while Live |
+| apiClientId | API client | ref | no | set when channel=API |
+| tourId | Guided tour | ref | no | property tour, when present |
+| tenantId | Tenant | ref | no | property tenant activity, when present |
+| stops | Path | array | yes | locationId, name, floor, minutes at the stop |
+
+UI-only filters: property autocomplete (all sites or one `propertyId`), access (All \| App \| API), status (All \| Live \| Completed). Row click opens `#session={id}` in a new tab: path with minutes at each stop, time at each stop (plus typical zone time from `dwell_metrics`), guided tour, and tenant visits. CSV export = filtered rows (UTF-8 BOM).
+
+Analytics nav is a single item, Live Sessions. Time on site, guided tours, and tenant visits stay available from Reports and the session path; they are not separate sidebar items.
+
+### Journey aggregates · collection hint: `journeys` (route rollup, still stored)
 | key | label | type | req | notes |
 |-----|-------|------|-----|-------|
 | propertyId | Site property | ref | yes | → siteProperties |
 | routeId | Route | ref | yes | → routes |
 | propertyName | Property | string | yes | display cache |
 | routeName | Route | string | yes | display cache |
-| sessions | Sessions | number | system | scaled by period filter in UI |
+| sessions | Sessions | number | system | |
 | completionRate | Completion % | number | system | 0–100 |
-| avgDurationMin | Avg duration | number | system | minutes |
+| avgDurationMin | Avg duration | number | system | minutes; seeds visit length |
 
-UI-only filters: period (Today \| 7 days \| 30 days \| Sep 1-4), minCompletion, search, chart metric (Completion \| Sessions \| Duration). CSV export = filtered rows (UTF-8 BOM).
-
-### Dwell-Time · collection hint: `dwell_metrics`
+### Time on site · collection hint: `dwell_metrics`
 | key | label | type | req | notes |
 |-----|-------|------|-----|-------|
 | propertyId | Site property | ref | yes | → siteProperties |
@@ -366,7 +386,7 @@ UI-only filters: period (Today \| 7 days \| 30 days \| Sep 1-4), minCompletion, 
 
 Written by Tour App via `POST /api/v1/tracking/dwell` (enter / heartbeat ~5s / leave / complete). ERP Dwell-Time auto-refreshes every 5s. UI filters: property, period, minDwellMin, Tour App live only, search. Configure zones: rename / watch.
 
-### Tour Activity · collection hint: `tours`
+### Guided tours · collection hint: `tours`
 | key | label | type | req | notes |
 |-----|-------|------|-----|-------|
 | propertyId | Site property | ref | yes | → siteProperties |
@@ -378,7 +398,7 @@ Written by Tour App via `POST /api/v1/tracking/dwell` (enter / heartbeat ~5s / l
 
 UI: Create tour form; property/period/search filters; CSV export.
 
-### Tenant Activity · collection hint: `tenant_activity`
+### Tenant visits · collection hint: `tenant_activity`
 | key | label | type | req | notes |
 |-----|-------|------|-----|-------|
 | propertyId | Site property | ref | yes | → siteProperties |
@@ -663,7 +683,8 @@ Visitor mobile tour flow. Mocked locally in v1; fields below are for future Fire
 
 ## Changelog
 
-- 2026-09-13 — Tour App live dwell: `POST /api/v1/tracking/dwell` → `dwell_metrics` live fields; ERP Dwell-Time auto-refresh.
+- 2026-12-08 — Analytics: Live Sessions lists each App/API visit. Path opens in a new tab with time at each stop, guided tour, and tenant visits. Property autocomplete. Sidebar Analytics reduced to Live Sessions.
+- 2026-09-13 — Tour App live dwell: `POST /api/v1/tracking/dwell` → `dwell_metrics` live fields; ERP time-on-site page auto-refresh.
 - 2026-09-13 — Tour App Web UI: consent, property code, map download, destination, tracking, door access, feedback fields.
 - 2026-09-04 — Initial inventory from Auth + 40 ERP pages (forms present in UI).
 - 2026-09-04 — Organizations Add org form activated (name, type, status, contactEmail, notes).

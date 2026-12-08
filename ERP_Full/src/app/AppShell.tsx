@@ -1,6 +1,7 @@
 import { LogOut, MapPin, Menu, Moon, Search, Sun } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import keirosLogo from '../assets/keiros-logo.png'
+import { clearSessionHash, readSessionIdFromHash } from '../data/accessSessions'
 import { navGroups, pageTitles, readStoredPage, storePage, type PageId } from './nav'
 import { Icon, groupIcons, pageIcons } from '../ui/icons'
 import { useErpData } from '../data/ErpDataProvider'
@@ -50,6 +51,7 @@ import {
   MobileDownloadsPage,
   MobileSessionsPage,
   PropertyCodesPage,
+  SessionPathPage,
   RoutePreviewPage,
   RoutesPage,
   TenantActivityPage,
@@ -64,9 +66,12 @@ type AppShellProps = {
 }
 
 function pageSubtitle(page: PageId): string {
-  const group = navGroups.find((g) => g.items.some((item) => item.id === page))
+  const group = navGroups.find((g) => g.items.some((item) => item.id === page || (page === 'session-path' && item.id === 'journey-tracking')))
   if (page === 'dashboard') {
     return 'Live portfolio readiness, queues, and priority work from Firestore.'
+  }
+  if (page === 'session-path' || page === 'dwell-time' || page === 'tour-activity' || page === 'tenant-activity') {
+    return 'Analytics · Keiros operations'
   }
   return group ? `${group.title} · Keiros operations` : 'Keiros ERP'
 }
@@ -84,7 +89,12 @@ export function AppShell({ email, onSignOut, onSessionExpired }: AppShellProps) 
   const { theme, setTheme } = useTheme()
   const { data } = useErpData()
   const { locations, locationId, setLocationId, setLocations, formatDate, formatTime, now } = useLocationClock()
-  const [page, setPage] = useState<PageId>(() => readStoredPage())
+  const [sessionId, setSessionId] = useState<string | null>(() => readSessionIdFromHash())
+  const [page, setPage] = useState<PageId>(() => {
+    if (readSessionIdFromHash()) return 'session-path'
+    const stored = readStoredPage()
+    return stored === 'session-path' ? 'journey-tracking' : stored
+  })
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
   const [collapsedParents, setCollapsedParents] = useState<Record<string, boolean>>({})
@@ -103,7 +113,19 @@ export function AppShell({ email, onSignOut, onSessionExpired }: AppShellProps) 
     )
   }, [data.siteProperties, setLocations])
 
+  useEffect(() => {
+    const onHash = () => {
+      const id = readSessionIdFromHash()
+      setSessionId(id)
+      if (id) setPage('session-path')
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+
   const navigate = useCallback((next: PageId) => {
+    clearSessionHash()
+    setSessionId(null)
     setPage(next)
     storePage(next)
     setSidebarOpen(false)
@@ -169,6 +191,8 @@ export function AppShell({ email, onSignOut, onSessionExpired }: AppShellProps) 
         return <MobileSessionsPage onNavigate={navigate} />
       case 'journey-tracking':
         return <JourneyTrackingPage onNavigate={navigate} />
+      case 'session-path':
+        return <SessionPathPage sessionId={sessionId ?? ''} onNavigate={navigate} />
       case 'dwell-time':
         return <DwellTimePage onNavigate={navigate} />
       case 'tour-activity':
@@ -301,9 +325,9 @@ export function AppShell({ email, onSignOut, onSessionExpired }: AppShellProps) 
                           ) : (
                             <button
                               type="button"
-                              className={`app-shell__nav-link${page === item.id ? ' app-shell__nav-link--active' : ''}`}
+                              className={`app-shell__nav-link${page === item.id || (page === 'session-path' && item.id === 'journey-tracking') ? ' app-shell__nav-link--active' : ''}`}
                               onClick={() => navigate(item.id)}
-                              aria-current={page === item.id ? 'page' : undefined}
+                              aria-current={page === item.id || (page === 'session-path' && item.id === 'journey-tracking') ? 'page' : undefined}
                             >
                               <Icon icon={ItemIcon} size={16} className="app-shell__nav-link-icon" />
                               <span>{item.label}</span>

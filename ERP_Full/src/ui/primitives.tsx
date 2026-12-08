@@ -95,9 +95,10 @@ type DataTableProps = {
   columns: ReactNode[]
   rows: ReactNode[][]
   rowClassNames?: string[]
+  onRowClick?: (index: number) => void
 }
 
-export function DataTable({ columns, rows, rowClassNames }: DataTableProps) {
+export function DataTable({ columns, rows, rowClassNames, onRowClick }: DataTableProps) {
   return (
     <div className="k-table-wrap">
       <table className="k-table">
@@ -110,7 +111,22 @@ export function DataTable({ columns, rows, rowClassNames }: DataTableProps) {
         </thead>
         <tbody>
           {rows.map((row, i) => (
-            <tr key={i} className={rowClassNames?.[i]}>
+            <tr
+              key={i}
+              className={[rowClassNames?.[i], onRowClick ? 'k-row-clickable' : ''].filter(Boolean).join(' ') || undefined}
+              onClick={onRowClick ? () => onRowClick(i) : undefined}
+              onKeyDown={
+                onRowClick
+                  ? (event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        onRowClick(i)
+                      }
+                    }
+                  : undefined
+              }
+              tabIndex={onRowClick ? 0 : undefined}
+            >
               {row.map((cell, j) => (
                 <td key={j}>{cell}</td>
               ))}

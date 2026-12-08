@@ -64,6 +64,7 @@ export const pageIcons: Record<PageId, LucideIcon> = {
   'mobile-downloads': Download,
   'mobile-sessions': Smartphone,
   'journey-tracking': Navigation,
+  'session-path': Navigation,
   'dwell-time': Timer,
   'tour-activity': Compass,
   'tenant-activity': Users,

@@ -1119,14 +1119,14 @@ export function ApiNavigationLivePage({ onNavigate }: PageProps) {
               API Logs
             </button>
             <button type="button" className="k-btn k-btn--ghost" onClick={() => onNavigate?.('journey-tracking')}>
-              Journeys
+              Live sessions
             </button>
           </>
         }
       />
       <HelpNote title="Cross-app updates">
         When API_DEMO authenticates with an Active key prefix and calls{' '}
-        <code>POST /api/v1/navigate</code>, this page and API Logs / Usage / Journey Tracking update from
+        <code>POST /api/v1/navigate</code>, this page and API Logs / Usage / Live Sessions update from
         Firestore. Demo key: <code>keiros_live_ot_demo_map_nav_2026</code> (Orion Mobile App prefix).
       </HelpNote>
       {notice ? <p className="k-inline-notice">{notice}</p> : null}
