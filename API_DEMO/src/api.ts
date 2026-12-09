@@ -402,7 +402,20 @@ function withStairCues(steps: JourneyStep[]) {
       step.maneuver = cue.maneuver
     })
   }
-  return next
+  return withEntranceHandoff(next)
+}
+
+/** The building entrance is a handoff. Arrival is spoken only when no indoor steps remain. */
+export function withEntranceHandoff(steps: JourneyStep[]) {
+  return steps.map((step, index) => {
+    const text = (step.instruction || '').trim()
+    const handoff = /building entrance|already at the entrance/i.test(text) || /^continue inside$/i.test(text)
+    if (!handoff) return step
+    const indoorAfter = steps.some((later, laterIndex) => laterIndex > index && later.phase === 'indoor')
+    const instruction = indoorAfter ? 'Continue inside' : 'You have arrived'
+    if (text === instruction) return step
+    return { ...step, instruction }
+  })
 }
 
 export async function navigate(

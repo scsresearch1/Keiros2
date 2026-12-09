@@ -6,6 +6,7 @@ import {
   phaseLabel,
   splitIndoorByKind,
   stitchOutdoorWithIndoor,
+  withEntranceHandoff,
   type Hierarchy,
   type IndoorKind,
   type NavigateResult,
@@ -750,24 +751,23 @@ export default function App() {
   const voiceSteps = useMemo(() => {
     const base = result?.journey.steps ?? []
     // Live walk recalculate owns guidance — ignore stale drive mapGuidance.
-    if (result?.origin.liveTravelMode === 'walk') return base
-    if (!mapGuidance?.length) return base
-    return stitchOutdoorWithIndoor(
-      mapGuidance.map((s, i) => ({ ...s, index: i })),
-      base,
+    if (result?.origin.liveTravelMode === 'walk') return withEntranceHandoff(base)
+    if (!mapGuidance?.length) return withEntranceHandoff(base)
+    return withEntranceHandoff(
+      stitchOutdoorWithIndoor(
+        mapGuidance.map((s, i) => ({ ...s, index: i })),
+        base,
+      ),
     )
   }, [result, mapGuidance])
-  // Stable per step content — not regenerated guidance ids (those caused voice loops).
-  // Never voice an indoor segment until the user explicitly starts that indoor session.
+  // Speak every step through the last one. Arrival replaces a cue only there.
   const voiceStepRaw = voiceSteps[journeyIndex] ?? null
-  const voiceStepAllowed =
-    voiceStepRaw &&
-    (voiceStepRaw.phase !== 'indoor' ||
-      indoorSession === (voiceStepRaw.indoorKind || 'enter'))
+  const voiceStepAllowed = Boolean(voiceStepRaw)
+  const onFinalStep = voiceSteps.length > 0 && journeyIndex >= voiceSteps.length - 1
   const arrivedLabel = result?.destination?.label
     ? `You have arrived at ${result.destination.label}`
-    : 'You have arrived at your destination'
-  const voiceCurrent = outdoorArrived && !indoorSession
+    : 'You have arrived'
+  const voiceCurrent = outdoorArrived && onFinalStep
     ? {
         id: `${result?.sessionId ?? 'route'}:arrived-outdoor`,
         phase: 'walk' as const,
@@ -790,7 +790,7 @@ export default function App() {
       : null
   const voice = useDirectionVoice(
     voiceCurrent,
-    outdoorArrived || !voiceStepAllowed ? null : voiceSteps[journeyIndex + 1] ?? null,
+    outdoorArrived && onFinalStep ? null : voiceSteps[journeyIndex + 1] ?? null,
   )
 
   const activePhase = voiceSteps[journeyIndex]?.phase
@@ -829,62 +829,50 @@ export default function App() {
       return
     }
 
-    const phaseNow = result.journey.steps[journeyIndex]?.phase
+    const phaseNow = voiceSteps[journeyIndex]?.phase ?? result.journey.steps[journeyIndex]?.phase
     const now = Date.now()
 
-    // Indoor: only after user starts indoor nav — follow GPS against stop pins.
+    // Saved campus points continue the same trip. Speak each one until the last step.
     if (phaseNow === 'indoor') {
-      if (!indoorSession) return
-      const sessionKind = indoorSession
-      const indoorSteps = result.journey.steps.filter(
-        (s) => s.phase === 'indoor' && (s.indoorKind || 'enter') === sessionKind,
-      )
-      if (!indoorSteps.length) return
-      let bestIdx = journeyIndex
-      let bestDist = Infinity
-      for (let i = 0; i < result.journey.steps.length; i += 1) {
-        const s = result.journey.steps[i]
-        if (s.phase !== 'indoor' || (s.indoorKind || 'enter') !== sessionKind) continue
-        const d = approxMeters(liveFix.latitude, liveFix.longitude, s.latitude, s.longitude)
-        if (d < bestDist) {
-          bestDist = d
-          bestIdx = i
-        }
-      }
+      const sessionKind = indoorSession || voiceSteps[journeyIndex]?.indoorKind || 'enter'
+      const guided = voiceSteps.length ? voiceSteps : result.journey.steps
+      let nextIdx = journeyIndex
       const arriveR = Math.max(12, Math.min(35, (liveFix.accuracy || 15) * 1.2))
+      for (let i = journeyIndex + 1; i < guided.length; i += 1) {
+        const step = guided[i]
+        const sameIndoor = step.phase === 'indoor' && (step.indoorKind || 'enter') === sessionKind
+        if (!sameIndoor) {
+          const here = guided[nextIdx]
+          const atHere =
+            here && Number.isFinite(here.latitude) && Number.isFinite(here.longitude)
+              ? approxMeters(liveFix.latitude, liveFix.longitude, here.latitude, here.longitude)
+              : Infinity
+          if (atHere <= arriveR) nextIdx = i
+          break
+        }
+        if (!Number.isFinite(step.latitude) || !Number.isFinite(step.longitude)) break
+        const dist = approxMeters(liveFix.latitude, liveFix.longitude, step.latitude, step.longitude)
+        if (dist > arriveR) break
+        nextIdx = i
+      }
+      const here = guided[nextIdx]
+      const hereDist =
+        here && Number.isFinite(here.latitude) && Number.isFinite(here.longitude)
+          ? approxMeters(liveFix.latitude, liveFix.longitude, here.latitude, here.longitude)
+          : Infinity
       setLiveProgress({
-        stepIndex: bestIdx,
-        distanceToRouteM: bestDist,
-        remainingM: bestDist,
-        remainingSec: Math.round(bestDist / 1.2),
-        toNextManeuverM: bestDist,
+        stepIndex: nextIdx,
+        distanceToRouteM: hereDist,
+        remainingM: hereDist,
+        remainingSec: Math.round(hereDist / 1.2),
+        toNextManeuverM: hereDist,
         snapped: { latitude: liveFix.latitude, longitude: liveFix.longitude },
-        offRoute: bestDist > Math.max(40, arriveR * 2),
+        offRoute: hereDist > Math.max(40, arriveR * 2),
         routeHeadingDeg: null,
       })
       if (now >= manualHoldUntil.current && liveFix.accuracy < 35) {
-        const next = Math.min(result.journey.steps.length - 1, journeyIndex + 1)
-        const nextStep = result.journey.steps[next]
-        const sameSession =
-          nextStep?.phase === 'indoor' && (nextStep.indoorKind || 'enter') === sessionKind
-        if (sameSession) {
-          const toNext = approxMeters(
-            liveFix.latitude,
-            liveFix.longitude,
-            nextStep.latitude,
-            nextStep.longitude,
-          )
-          if (toNext <= arriveR || (bestIdx > journeyIndex && bestDist <= arriveR * 1.4)) {
-            setJourneyIndex(bestIdx > journeyIndex ? bestIdx : next)
-          }
-        } else if (sessionKind === 'exit' && bestDist <= arriveR) {
-          // Finished exit indoor — hand off to outdoor (never auto-start enter indoor).
-          setIndoorSession(null)
-          const outdoorIdx = result.journey.steps.findIndex(
-            (s) => s.phase === 'drive' || s.phase === 'walk' || s.phase === 'outdoor',
-          )
-          if (outdoorIdx >= 0) setJourneyIndex(outdoorIdx)
-        }
+        if (nextIdx !== journeyIndex) setJourneyIndex(nextIdx)
+        if (nextIdx >= guided.length - 1 && hereDist <= arriveR) setOutdoorArrived(true)
       }
       return
     }
@@ -977,13 +965,32 @@ export default function App() {
       result.origin.liveTravelMode === 'walk'
     // ~5–10 ft at D (use the closer of raw GPS vs snapped puck).
     const arriveGateM = Math.max(WALK_ARRIVE_M, 3.5)
-    const atDestination = walkLike && !indoorSession && toDestM <= arriveGateM
+    const indoorStillAhead = matchSteps.some((step, index) => index >= progress.stepIndex && step.phase === 'indoor')
+    const atDestination = walkLike && !indoorStillAhead && toDestM <= arriveGateM
 
     // Step auto-advance can wait; off-route recalculation must not.
     if (now >= manualHoldUntil.current) {
       const target = matchSteps[progress.stepIndex]
-      if (target?.phase !== 'indoor') {
-        if (atDestination) {
+      if (target?.phase === 'indoor') {
+        if (progress.stepIndex !== journeyIndex) setJourneyIndex(progress.stepIndex)
+        if (progress.stepIndex >= matchSteps.length - 1 && progress.distanceToRouteM <= arriveGateM) {
+          setOutdoorArrived(true)
+        }
+      } else if (target) {
+        const current = matchSteps[journeyIndex]
+        const onEntrance = /building entrance|continue inside/i.test(current?.instruction || '')
+        if (onEntrance && Number.isFinite(current?.latitude) && Number.isFinite(current?.longitude)) {
+          const nextIndoor = matchSteps.findIndex((step, index) => index > journeyIndex && step.phase === 'indoor')
+          const toEntrance = approxMeters(
+            liveFix.latitude,
+            liveFix.longitude,
+            current.latitude,
+            current.longitude,
+          )
+          if (nextIndoor >= 0 && toEntrance <= Math.max(arriveGateM, 15)) {
+            setJourneyIndex(nextIndoor)
+          }
+        } else if (atDestination) {
           let lastOut = -1
           for (let i = matchSteps.length - 1; i >= 0; i -= 1) {
             if (matchSteps[i].phase !== 'indoor') {
@@ -995,9 +1002,9 @@ export default function App() {
           if (!outdoorArrived) setOutdoorArrived(true)
         } else if (progress.stepIndex !== journeyIndex && progress.distanceToRouteM < 120) {
           // Walk "arrived" voice only when within ~10 ft of D — not 40–50 ft early.
-          const arriveCue = /arriv|reached destination|you have arrived/i.test(
-            target.instruction || '',
-          )
+          const entranceHandoff = /building entrance|continue inside/i.test(target.instruction || '')
+          const arriveCue =
+            !entranceHandoff && /arriv|reached destination|you have arrived/i.test(target.instruction || '')
           if (arriveCue && (target.phase === 'walk' || routeMode === 'walk')) {
             const pinLat = Number.isFinite(target.latitude)
               ? target.latitude
@@ -1235,13 +1242,14 @@ export default function App() {
     Boolean(mapGuidance?.length) &&
     !liveWalkMode &&
     !(liveDriveMode && mapGuidance!.every((s) => s.phase === 'walk'))
-  const steps =
+  const steps = withEntranceHandoff(
     guidanceUsable && result
       ? stitchOutdoorWithIndoor(
           mapGuidance!.map((s, i) => ({ ...s, index: i })),
           baseSteps,
         )
-      : baseSteps
+      : baseSteps,
+  )
   const { exit: exitIndoorSteps, enter: enterIndoorSteps } = splitIndoorByKind(steps)
   const active = steps[journeyIndex] ?? null
   displayedStepsRef.current = steps
@@ -1712,17 +1720,21 @@ export default function App() {
             <div className="demo-map-guidance">
               <NavGuidanceBanner
                 active={
-                  outdoorArrived
+                  outdoorArrived && journeyIndex >= steps.length - 1
                     ? {
                         ...active,
                         phase: active.phase === 'drive' ? 'walk' : active.phase,
                         instruction: result.destination.label
                           ? `You have arrived at ${result.destination.label}`
-                          : 'You have arrived at your destination',
+                          : 'You have arrived',
                       }
                     : active
                 }
-                upcoming={outdoorArrived ? null : steps[journeyIndex + 1] ?? null}
+                upcoming={
+                  outdoorArrived && journeyIndex >= steps.length - 1
+                    ? null
+                    : steps[journeyIndex + 1] ?? null
+                }
                 progress={wantsLiveGps ? liveProgress : null}
                 recalculating={recalculating}
                 live={wantsLiveGps && Boolean(liveFix)}

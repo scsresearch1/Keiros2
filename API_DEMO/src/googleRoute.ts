@@ -123,7 +123,7 @@ function fallbackSteps(
       index: 1,
       instruction:
         mode === 'WALK'
-          ? 'Arrive at building entrance — continue inside'
+          ? 'Continue inside'
           : 'Arrive at parking — leave the car and walk',
       latitude: end.lat,
       longitude: end.lng,

@@ -795,7 +795,7 @@ function atEntranceWalk(entrance) {
         id: 'wlk-0',
         phase: 'walk',
         index: 0,
-        instruction: "You're already at the entrance — continue inside",
+        instruction: "Continue inside",
         roadName: null,
         distanceM: 0,
         durationSec: 0,
@@ -853,14 +853,14 @@ export async function chooseArrival(entrance, origin, preferredParking = null) {
       phase: 'walk',
       idPrefix: 'wlk',
       departLabel: 'Walk to the building entrance',
-      arriveLabel: 'Arrive at building entrance — continue inside',
+      arriveLabel: 'Continue inside',
     })
     if (!isRoadSnapped(walk)) {
       const viaRoads = await fetchOsrm('driving', origin, entrance, {
         phase: 'walk',
         idPrefix: 'wlk',
         departLabel: 'Walk to the building entrance',
-        arriveLabel: 'Arrive at building entrance — continue inside',
+        arriveLabel: 'Continue inside',
       })
       if (isRoadSnapped(viaRoads)) walk = { ...viaRoads, profile: 'foot' }
     }
@@ -901,14 +901,14 @@ export async function chooseArrival(entrance, origin, preferredParking = null) {
       phase: 'walk',
       idPrefix: 'wlk',
       departLabel: 'Walk to the building entrance',
-      arriveLabel: 'Arrive at building entrance — continue inside',
+      arriveLabel: 'Continue inside',
     })
     if (!isRoadSnapped(direct)) {
       const viaRoads = await fetchOsrm('driving', origin, entrance, {
         phase: 'walk',
         idPrefix: 'wlk',
         departLabel: 'Walk to the building entrance',
-        arriveLabel: 'Arrive at building entrance — continue inside',
+        arriveLabel: 'Continue inside',
       })
       if (isRoadSnapped(viaRoads)) direct = { ...viaRoads, profile: 'foot' }
     }
@@ -963,7 +963,7 @@ export async function chooseArrival(entrance, origin, preferredParking = null) {
         phase: 'walk',
         idPrefix: 'wlk',
         departLabel: 'Leave parking and walk toward the building entrance',
-        arriveLabel: 'Arrive at building entrance — continue inside',
+        arriveLabel: 'Continue inside',
       })
       aligned = {
         drive: aligned.drive,
@@ -1174,7 +1174,7 @@ export async function fetchWalkRoute(parking, entrance) {
     phase: 'walk',
     idPrefix: 'wlk',
     departLabel: 'Leave parking and walk toward the building entrance',
-    arriveLabel: 'Arrive at building entrance — continue inside',
+    arriveLabel: 'Continue inside',
   })
 }
 

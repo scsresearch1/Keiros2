@@ -136,10 +136,13 @@ const WALK_TURN_ARRIVE_M = 12
 /** Drive arrive / maneuvers. */
 const DRIVE_ARRIVE_M = 28
 
+function isEntranceHandoff(instruction?: string | null) {
+  return /building entrance|already at the entrance|^continue inside$/i.test((instruction || '').trim())
+}
+
 function isArriveInstruction(instruction?: string | null) {
-  return /arriv|reached destination|you have arrived|park here|entrance — continue/i.test(
-    instruction || '',
-  )
+  if (isEntranceHandoff(instruction)) return false
+  return /arriv|reached destination|you have arrived|park here/i.test(instruction || '')
 }
 
 function arrivalRadiusM(
@@ -155,13 +158,6 @@ function arrivalRadiusM(
     return Math.max(8, Math.min(WALK_TURN_ARRIVE_M, 8 + acc * 0.25))
   }
   return Math.max(DRIVE_ARRIVE_M, Math.min(55, DRIVE_ARRIVE_M + acc * 0.35))
-}
-
-function lastOutdoorIndex(steps: JourneyStep[]) {
-  for (let i = steps.length - 1; i >= 0; i -= 1) {
-    if (steps[i].phase !== 'indoor') return i
-  }
-  return -1
 }
 
 /** Meters left along a step polyline from the snapped GPS point to the step end. */
@@ -366,27 +362,26 @@ export function matchLiveProgress(
   if (stepIndex < currentIndex && best.distM < 90) {
     stepIndex = currentIndex
   }
-  // Advance only along outdoor steps — never into indoor.
+  // Advance through outdoor and saved indoor steps. The entrance is not the end.
   const next = Math.max(stepIndex, currentIndex) + 1
-  if (next < steps.length && steps[next].phase !== 'indoor') {
+  if (next < steps.length) {
     const n = steps[next]
     const cur = steps[Math.max(stepIndex, currentIndex)]
-    const walkPhase = cur?.phase === 'walk' || n.phase === 'walk'
-    const finalArrive = isArriveInstruction(n.instruction) || next >= lastOutdoorIndex(steps)
+    const indoorLeg = n.phase === 'indoor' || cur?.phase === 'indoor'
+    const walkPhase = indoorLeg || cur?.phase === 'walk' || n.phase === 'walk'
+    const handoff = isEntranceHandoff(n.instruction) || isEntranceHandoff(cur?.instruction)
+    const finalArrive = !handoff && next >= steps.length - 1 && isArriveInstruction(n.instruction)
     const arriveR = arrivalRadiusM(fix.accuracy, {
       phase: walkPhase ? 'walk' : cur?.phase,
       finalArrive,
     })
     let nearNext = false
     if (Number.isFinite(n.latitude) && Number.isFinite(n.longitude)) {
-      // Prefer snapped corridor point (what the puck shows) over raw GPS.
       const dFix = haversineM(fix.latitude, fix.longitude, n.latitude, n.longitude)
       const dSnap = haversineM(best.lat, best.lng, n.latitude, n.longitude)
       nearNext = Math.min(dFix, dSnap) < arriveR
     }
-    // Walk "arrived": only when the puck is within ~5–10 ft of the D pin — never from
-    // polyline remainder alone (that fired 40–50 ft early).
-    if (finalArrive && walkPhase) {
+    if (finalArrive) {
       if (nearNext) stepIndex = Math.max(stepIndex, next)
     } else {
       const remainGate = Math.max(walkPhase ? 10 : 25, arriveR * 0.6)
@@ -405,26 +400,24 @@ export function matchLiveProgress(
   if (stepIndex < currentIndex && best.distM < 90) {
     stepIndex = currentIndex
   }
-  const outdoorCap = lastOutdoorIndex(steps)
-  if (outdoorCap >= 0 && stepIndex > outdoorCap) stepIndex = outdoorCap
-  if (steps[stepIndex]?.phase === 'indoor') {
-    stepIndex = outdoorCap >= 0 ? outdoorCap : currentIndex
-  }
 
-  // Walk at the destination pin: snap to the last outdoor step even when the next
-  // journey step is indoor (manual Indoor navigation) — otherwise "arrived" never fires.
+  const indoorStillAhead = steps.some((step, index) => index > stepIndex && step.phase === 'indoor')
+  // Arrival snaps to the last step only after the saved indoor steps are finished.
   if (
+    !indoorStillAhead &&
     aim &&
-    outdoorCap >= 0 &&
+    steps.length > 0 &&
     (steps[stepIndex]?.phase === 'walk' ||
+      steps[stepIndex]?.phase === 'indoor' ||
       steps[currentIndex]?.phase === 'walk' ||
-      steps[outdoorCap]?.phase === 'walk')
+      steps[currentIndex]?.phase === 'indoor')
   ) {
+    const lastIdx = steps.length - 1
     const walkArriveR = arrivalRadiusM(fix.accuracy, { phase: 'walk', finalArrive: true })
     const dFix = haversineM(fix.latitude, fix.longitude, aim.latitude, aim.longitude)
     const dSnap = haversineM(best.lat, best.lng, aim.latitude, aim.longitude)
     if (Math.min(dFix, dSnap) <= walkArriveR) {
-      stepIndex = outdoorCap
+      stepIndex = lastIdx
     }
   }
 
@@ -437,7 +430,7 @@ export function matchLiveProgress(
   } else if (active && Number.isFinite(active.latitude) && Number.isFinite(active.longitude)) {
     // Prefer distance to the NEXT step start (the maneuver) when we lack a polyline.
     const nxt = steps[stepIndex + 1]
-    if (nxt && nxt.phase !== 'indoor' && Number.isFinite(nxt.latitude) && Number.isFinite(nxt.longitude)) {
+    if (nxt && Number.isFinite(nxt.latitude) && Number.isFinite(nxt.longitude)) {
       toNextManeuverM = haversineM(best.lat, best.lng, nxt.latitude, nxt.longitude)
     } else {
       toNextManeuverM = haversineM(best.lat, best.lng, active.latitude, active.longitude)

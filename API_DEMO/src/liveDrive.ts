@@ -154,7 +154,7 @@ function walkStepsFromRoute(route: OsrmRoute): JourneyStep[] {
     const [lng, lat] = step.maneuver.location
     let instruction = step.name ? `Walk via ${step.name}` : 'Continue walking'
     if (step.maneuver.type === 'depart') instruction = 'Leave the car and walk to the entrance'
-    if (step.maneuver.type === 'arrive') instruction = 'Arrive at building entrance — continue inside'
+    if (step.maneuver.type === 'arrive') instruction = 'Continue inside'
     else if (step.maneuver.modifier) {
       instruction = `${step.maneuver.type.replaceAll('_', ' ')} ${step.maneuver.modifier}${step.name ? ` onto ${step.name}` : ''}`
     }
@@ -730,7 +730,7 @@ export async function withLiveDrive(
           id: 'wlk-0',
           phase: 'walk',
           index: 0,
-          instruction: "You're already at the entrance — continue inside",
+          instruction: 'Continue inside',
           latitude: entrance.latitude,
           longitude: entrance.longitude,
           distanceM: 0,
