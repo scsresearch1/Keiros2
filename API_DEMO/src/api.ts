@@ -493,14 +493,16 @@ export async function completeNavigationSession(
   apiKey: string,
   sessionId: string,
   event: 'arrived' | 'superseded' = 'arrived',
+  visitorLabel?: string,
 ) {
   const id = sessionId.trim()
   if (!apiKey || !id) return
   try {
+    const label = visitorLabel?.trim()
     await fetch(`${API_BASE}/api/v1/navigate/${encodeURIComponent(id)}/complete`, {
       method: 'POST',
       headers: headers(apiKey),
-      body: JSON.stringify({ event }),
+      body: JSON.stringify({ event, ...(label ? { visitorLabel: label } : {}) }),
     })
   } catch {
     // Session log is best-effort and must not affect routing.

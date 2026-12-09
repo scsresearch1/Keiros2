@@ -951,12 +951,14 @@ app.post('/api/v1/navigate/:sessionId/complete', (req, res) =>
     const eventRaw = String(req.body?.event || 'arrived').toLowerCase()
     const completeEvent = eventRaw === 'superseded' ? 'superseded' : 'arrived'
     const endedAt = stamp()
+    const visitorLabel = cleanVisitorLabel(req.body?.visitorLabel)
     await upsert('navigation_sessions', sessionId, {
       ...existing,
       id: sessionId,
       status: 'Completed',
       endedAt,
       completeEvent,
+      ...(visitorLabel ? { visitorLabel } : {}),
     })
     return {
       body: { sessionId, status: 'Completed', endedAt, completeEvent },

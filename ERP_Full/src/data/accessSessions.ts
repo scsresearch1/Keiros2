@@ -208,11 +208,13 @@ function parseStamp(value: string | null | undefined): number {
 }
 
 function plannedMinutes(row: NavigationSession) {
-  const outdoor = Number(row.outdoorDurationMin) || 0
   const walk = Number(row.walkDurationMin) || 0
   const indoor = Number(row.indoorWalkMin) || 0
-  const total = outdoor + (walk && walk !== outdoor ? walk : 0) + indoor
-  return Math.max(0.1, Math.round(total * 10) / 10)
+  const outdoor = Number(row.outdoorDurationMin) || 0
+  // Time on site — not the 20-mile demo drive. Some stored outdoor ETAs are thousands of minutes.
+  if (walk > 0 || indoor > 0) return Math.max(0.1, Math.round((walk + indoor) * 10) / 10)
+  if (outdoor > 0 && outdoor <= 120) return Math.max(0.1, Math.round(outdoor * 10) / 10)
+  return 0.1
 }
 
 /** Map compact Firestore navigation_sessions into the Live Sessions table. */

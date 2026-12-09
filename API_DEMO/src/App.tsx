@@ -553,7 +553,7 @@ export default function App() {
           : {}),
       })
       if (previousSessionId && previousSessionId !== nav.sessionId) {
-        void completeNavigationSession(apiKey, previousSessionId, 'superseded')
+        void completeNavigationSession(apiKey, previousSessionId, 'superseded', operatorName)
       }
       // Prefer DB parking pin. Skip OSM lot align when we already have Keiros parking.
       let routed = nav
@@ -1145,8 +1145,8 @@ export default function App() {
     if (!outdoorArrived || !sessionId || !apiKey) return
     if (completedSessionRef.current === sessionId) return
     completedSessionRef.current = sessionId
-    void completeNavigationSession(apiKey, sessionId, 'arrived')
-  }, [outdoorArrived, result?.sessionId, apiKey])
+    void completeNavigationSession(apiKey, sessionId, 'arrived', operatorName)
+  }, [outdoorArrived, result?.sessionId, apiKey, operatorName])
 
   useEffect(() => {
     if (!result) return
