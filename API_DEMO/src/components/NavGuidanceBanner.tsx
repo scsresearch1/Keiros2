@@ -70,11 +70,8 @@ export function NavGuidanceBanner({ active, upcoming, progress, recalculating, l
           </p>
           <p className="demo-nav-banner__instr">{active.instruction}</p>
           {upcoming ? <p className="demo-nav-banner__then">Then: {upcoming.instruction}</p> : null}
-          {indoor && active.stopName ? (
-            <p className="demo-nav-banner__then">
-              {active.floorLabel ? `${active.floorLabel} · ` : ''}
-              {active.stopType || 'Stop'} · {active.stopName}
-            </p>
+          {indoor && active.floorLabel ? (
+            <p className="demo-nav-banner__then">{active.floorLabel}</p>
           ) : null}
         </div>
       </div>

@@ -1813,8 +1813,9 @@ export default function App() {
                     </>
                   ) : (
                     <>
-                      {active.stopName} · {active.floorLabel} · {active.stopType}
-                      {active.distanceM ? ` · ~${active.distanceM} m` : ''}
+                      {active.floorLabel || 'Inside'}
+                      {active.stopType && !/^(sidewalk|s\d+)$/i.test(active.stopType) ? ` · ${active.stopType}` : ''}
+                      {active.distanceM ? ` · ~${Math.round(active.distanceM)} m` : ''}
                     </>
                   )}
                 </p>

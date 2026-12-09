@@ -217,7 +217,26 @@ function stopCode(stop) {
   return `${stop?.code || ''} ${stop?.name || ''}`
 }
 
-/** Cue for a saved point. Stair landings say to use the stairs. */
+function bearingDeg(a, b) {
+  const toRad = (d) => (d * Math.PI) / 180
+  const φ1 = toRad(a.latitude)
+  const φ2 = toRad(b.latitude)
+  const Δλ = toRad(b.longitude - a.longitude)
+  const y = Math.sin(Δλ) * Math.cos(φ2)
+  const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ)
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360
+}
+
+function signedTurn(fromBearing, toBearing) {
+  return ((toBearing - fromBearing + 540) % 360) - 180
+}
+
+function metersLabel(distanceM) {
+  const n = Math.max(1, Math.round(Number(distanceM) || 0))
+  return `${n} meter${n === 1 ? '' : 's'}`
+}
+
+/** Cue for a saved point. Stair landings say to use the stairs. Other points speak like a map. */
 function cueForStoredStop(stops, i) {
   const stop = stops[i]
   const prev = stops[i - 1]
@@ -240,7 +259,20 @@ function cueForStoredStop(stops, i) {
   if (!here && nextStair && i > 0 && i < stops.length - 1) {
     return { instruction: 'Continue to the stairs', title: 'Inside · Stairs', maneuver: 'stairs' }
   }
-  return null
+  if (i === stops.length - 1) {
+    return { instruction: 'Arrive at your destination', title: 'Inside · Arrive', maneuver: 'arrive' }
+  }
+  const dist = i === 0 && next ? haversineMeters(stop, next) : prev ? haversineMeters(prev, stop) : 0
+  if (i >= 2 && prev && stops[i - 2]) {
+    const delta = signedTurn(bearingDeg(stops[i - 2], prev), bearingDeg(prev, stop))
+    if (delta >= 25) return { instruction: 'Turn right', title: 'Inside · Right', maneuver: 'right' }
+    if (delta <= -25) return { instruction: 'Turn left', title: 'Inside · Left', maneuver: 'left' }
+  }
+  return {
+    instruction: `Go straight for ${metersLabel(dist)}`,
+    title: 'Inside · Straight',
+    maneuver: 'straight',
+  }
 }
 
 export function journeyFromStops(stops) {
@@ -259,15 +291,9 @@ export function journeyFromStops(stops) {
     cues: stops.map((stop, i) => {
       const stair = cueForStoredStop(stops, i)
       return {
-        instruction: stair
-          ? stair.instruction
-          : i === 0
-            ? `Follow the complex path from ${stop.name}`
-            : i === stops.length - 1
-              ? `Arrive at ${stop.name}`
-              : `Continue to ${stop.name}`,
-        title: stair?.title || `Inside · ${stop.name}`,
-        maneuver: stair?.maneuver || (i === stops.length - 1 ? 'arrive' : 'straight'),
+        instruction: stair.instruction,
+        title: stair.title,
+        maneuver: stair.maneuver,
         distanceM: i === 0 ? 0 : Math.round(haversineMeters(stops[i - 1], stop)),
       }
     }),

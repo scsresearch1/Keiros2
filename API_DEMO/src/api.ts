@@ -297,7 +297,65 @@ function stepCode(step: JourneyStep) {
   return fromLine ? fromLine[1] : step.stopName || ''
 }
 
-/** Saved paths say "Continue to S118". Stair landings should say to use the stairs. */
+function metersPhrase(distanceM: number) {
+  const n = Math.max(1, Math.round(distanceM || 0))
+  return `${n} meter${n === 1 ? '' : 's'}`
+}
+
+function bearingDeg(a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }) {
+  const toRad = (d: number) => (d * Math.PI) / 180
+  const φ1 = toRad(a.latitude)
+  const φ2 = toRad(b.latitude)
+  const Δλ = toRad(b.longitude - a.longitude)
+  const y = Math.sin(Δλ) * Math.cos(φ2)
+  const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ)
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360
+}
+
+function signedTurn(fromBearing: number, toBearing: number) {
+  return ((toBearing - fromBearing + 540) % 360) - 180
+}
+
+function hasPoint(step: JourneyStep) {
+  return Number.isFinite(step.latitude) && Number.isFinite(step.longitude)
+}
+
+/** Survey ids such as S02 are not something a visitor can follow. */
+function mentionsSurveyCode(step: JourneyStep) {
+  return /^(S\d+|D\d+)$/i.test(String(step.stopName || '').trim()) || /\b[SD]\d+\b/i.test(`${step.instruction} ${step.title || ''}`)
+}
+
+function plainWalkCue(steps: JourneyStep[], indexes: number[], pos: number) {
+  const index = indexes[pos]
+  const step = steps[index]
+  const prev = pos > 0 ? steps[indexes[pos - 1]] : undefined
+  const before = pos > 1 ? steps[indexes[pos - 2]] : undefined
+  const dist =
+    prev && hasPoint(prev) && hasPoint(step)
+      ? metersBetweenSteps(prev, step)
+      : step.distanceM || 0
+  if (pos === indexes.length - 1) {
+    return { instruction: 'Arrive at your destination', title: 'Inside · Arrive', maneuver: 'arrive' }
+  }
+  if (before && prev && hasPoint(before) && hasPoint(prev) && hasPoint(step)) {
+    const delta = signedTurn(bearingDeg(before, prev), bearingDeg(prev, step))
+    if (delta >= 25) return { instruction: 'Turn right', title: 'Inside · Right', maneuver: 'right' }
+    if (delta <= -25) return { instruction: 'Turn left', title: 'Inside · Left', maneuver: 'left' }
+  }
+  return {
+    instruction: `Go straight for ${metersPhrase(dist)}`,
+    title: 'Inside · Straight',
+    maneuver: 'straight',
+  }
+}
+
+function metersBetweenSteps(a: JourneyStep, b: JourneyStep) {
+  const dLat = (b.latitude - a.latitude) * 111_320
+  const dLng = (b.longitude - a.longitude) * 111_320 * Math.cos((a.latitude * Math.PI) / 180)
+  return Math.hypot(dLat, dLng)
+}
+
+/** Saved paths say "Continue to S118". Visitors get stairs, or straight / left / right. */
 function withStairCues(steps: JourneyStep[]) {
   const next = steps.map((step) => ({ ...step }))
   const groups = new Map<string, number[]>()
@@ -310,14 +368,13 @@ function withStairCues(steps: JourneyStep[]) {
   })
   for (const indexes of groups.values()) {
     indexes.forEach((index, pos) => {
-      if (pos === 0 || pos === indexes.length - 1) return
       const step = next[index]
-      const prev = next[indexes[pos - 1]]
-      const following = next[indexes[pos + 1]]
+      const prev = pos > 0 ? next[indexes[pos - 1]] : undefined
+      const following = pos < indexes.length - 1 ? next[indexes[pos + 1]] : undefined
       const here = stairLanding(stepCode(step))
-      const prevStair = stairLanding(stepCode(prev))
-      const nextStair = stairLanding(stepCode(following))
-      if (here) {
+      const prevStair = prev ? stairLanding(stepCode(prev)) : null
+      const nextStair = following ? stairLanding(stepCode(following)) : null
+      if (here && pos > 0 && pos < indexes.length - 1) {
         if (!prevStair || prevStair.column !== here.column) {
           step.instruction = 'Take the stairs'
         } else if (here.floor > prevStair.floor) {
@@ -331,11 +388,18 @@ function withStairCues(steps: JourneyStep[]) {
         step.title = 'Inside · Stairs'
         return
       }
-      if (nextStair) {
+      if (nextStair && pos > 0 && pos < indexes.length - 1) {
         step.instruction = 'Continue to the stairs'
         step.maneuver = 'stairs'
         step.title = 'Inside · Stairs'
+        return
       }
+      if (step.maneuver === 'stairs' || /stairs/i.test(step.instruction)) return
+      if (!mentionsSurveyCode(step)) return
+      const cue = plainWalkCue(next, indexes, pos)
+      step.instruction = cue.instruction
+      step.title = cue.title
+      step.maneuver = cue.maneuver
     })
   }
   return next
