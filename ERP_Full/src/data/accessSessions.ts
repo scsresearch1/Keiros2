@@ -359,9 +359,14 @@ export function readSessionIdFromHash() {
 }
 
 export function openSessionInNewTab(id: string) {
-  const url = new URL(window.location.href)
-  url.hash = `session=${encodeURIComponent(id)}`
-  return window.open(url.toString(), '_blank')
+  const next = `session=${encodeURIComponent(id)}`
+  const hash = `#${next}`
+  if (window.location.hash === hash) {
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    return window
+  }
+  window.location.hash = next
+  return window
 }
 
 export function clearSessionHash() {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import type { PageId } from '../app/nav'
 import {
   openSessionInNewTab,
@@ -156,14 +156,19 @@ function formatMinNumber(min: number) {
 }
 
 /* ─── Live Sessions ─── */
+function stampNow() {
+  return new Date().toISOString().replace('T', ' ').slice(0, 19)
+}
+
 export function JourneyTrackingPage(_props: PageProps) {
-  const { data, refresh } = useErpData()
+  const { data, refresh, upsert } = useErpData()
   const { formatDateTime } = useLocationClock()
   const now = useNow()
   const [propertyId, setPropertyId] = useState('all')
   const [channel, setChannel] = useState<'All' | 'App' | 'API'>('All')
   const [status, setStatus] = useState<'All' | 'Live' | 'Completed'>('All')
   const [notice, setNotice] = useState('')
+  const [endingId, setEndingId] = useState<string | null>(null)
 
   const blueprints = useMemo(
     () => sessionsFromNavigation(data.navigationSessions),
@@ -207,8 +212,32 @@ export function JourneyTrackingPage(_props: PageProps) {
   const propertyLabel = propertyOptions.find((option) => option.id === propertyId)?.label ?? 'All properties'
 
   function openPath(session: ResolvedSession) {
-    const tab = openSessionInNewTab(session.id)
-    if (!tab) flash(setNotice, 'Allow pop-ups to open the session path in a new tab.')
+    openSessionInNewTab(session.id)
+  }
+
+  async function endVisit(session: ResolvedSession, event: MouseEvent) {
+    event.preventDefault()
+    event.stopPropagation()
+    if (session.status !== 'Live' || endingId) return
+    const row = data.navigationSessions.find((item) => item.id === session.id)
+    if (!row) {
+      flash(setNotice, 'This visit is not in Firebase.')
+      return
+    }
+    setEndingId(session.id)
+    try {
+      await upsert('navigationSessions', {
+        ...row,
+        status: 'Completed',
+        endedAt: stampNow(),
+        completeEvent: 'erp-admin',
+      })
+      flash(setNotice, `Ended ${session.operatorName} at ${session.propertyName}.`)
+    } catch {
+      flash(setNotice, 'Could not end this visit.')
+    } finally {
+      setEndingId(null)
+    }
   }
 
   function exportReport() {
@@ -264,7 +293,7 @@ export function JourneyTrackingPage(_props: PageProps) {
       />
       <HelpNote title="Session log">
         One row is one real visit from API_DEMO or the tour app. App rows are the tour app. API rows are
-        integrations. Select a row for start, end, and destination. Older open visits close after four hours.
+        integrations. Use End to close a live visit. Select a row for start, end, and destination.
       </HelpNote>
       <KpiRow
         items={[
@@ -366,6 +395,7 @@ export function JourneyTrackingPage(_props: PageProps) {
               'Duration',
               'Status',
               'Duration (min)',
+              'Action',
             ]}
             rowClassNames={shown.map((session) => (session.status === 'Live' ? 'k-row-live' : ''))}
             onRowClick={(index) => {
@@ -389,6 +419,23 @@ export function JourneyTrackingPage(_props: PageProps) {
                 {session.status}
               </Badge>,
               formatMinNumber(session.durationMin),
+              session.status === 'Live' ? (
+                <button
+                  key={`${session.id}-end`}
+                  type="button"
+                  className="k-btn k-btn--ghost k-btn--sm"
+                  disabled={endingId === session.id}
+                  onClick={(event) => {
+                    void endVisit(session, event)
+                  }}
+                >
+                  {endingId === session.id ? 'Ending…' : 'End'}
+                </button>
+              ) : (
+                <span key={`${session.id}-end`} className="k-muted">
+                  —
+                </span>
+              ),
             ])}
           />
         )}
@@ -398,7 +445,7 @@ export function JourneyTrackingPage(_props: PageProps) {
 }
 
 export function SessionPathPage({ sessionId, onNavigate }: PageProps & { sessionId: string }) {
-  const { data } = useErpData()
+  const { data, error, loading, refresh, source } = useErpData()
   const { formatDateTime } = useLocationClock()
   const now = useNow()
 
@@ -413,11 +460,35 @@ export function SessionPathPage({ sessionId, onNavigate }: PageProps & { session
   const latestStop = session ? session.stops[Math.max(0, session.reachedCount - 1)] : null
 
   if (!session) {
+    const blocked = Boolean(error) || source === 'seed'
     return (
       <>
-        <PageHeader title="Session path" subtitle="This visit is not in the current session log." />
-        <EmptyHint text="The session id does not match a visit." />
+        <PageHeader
+          title="Session path"
+          subtitle={
+            blocked
+              ? 'Firestore did not load this visit. Refresh after you are signed in.'
+              : 'This visit is not in the current session log.'
+          }
+        />
+        <EmptyHint
+          text={
+            blocked
+              ? 'Sign in again or refresh Live Sessions, then open the row once more.'
+              : 'The session id does not match a visit.'
+          }
+        />
         <ActionBar>
+          <button
+            type="button"
+            className="k-btn k-btn--ghost"
+            disabled={loading}
+            onClick={() => {
+              void refresh()
+            }}
+          >
+            {loading ? 'Loading…' : 'Retry'}
+          </button>
           <button type="button" className="k-btn k-btn--ghost" onClick={() => onNavigate?.('journey-tracking')}>
             Live sessions
           </button>

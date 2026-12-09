@@ -73,6 +73,7 @@ import {
   type KeriosaImport,
 } from './erpData'
 import { isFirebaseEnabled } from '../firebase/config'
+import { waitForFirebaseAuth } from '../firebase/auth'
 import {
   ARRAY_KEYS,
   fetchArrayCollection,
@@ -264,13 +265,30 @@ export function ErpDataProvider({ children }: { children: ReactNode }) {
     }
     setError(null)
     try {
+      await waitForFirebaseAuth()
       const snap = await loadFromFirebase()
       setData(snap)
       setSource('firebase')
       setReady(true)
       bootstrapped.current = true
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load Firestore data')
+      const message = err instanceof Error ? err.message : 'Failed to load Firestore data'
+      const permission = /permission|insufficient/i.test(message)
+      if (permission) {
+        await waitForFirebaseAuth()
+        try {
+          const snap = await loadFromFirebase()
+          setData(snap)
+          setSource('firebase')
+          setError(null)
+          setReady(true)
+          bootstrapped.current = true
+          return
+        } catch {
+          /* fall through to seed */
+        }
+      }
+      setError(message)
       setData(seedSnapshot())
       setSource('seed')
       setReady(true)
