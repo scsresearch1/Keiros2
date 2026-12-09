@@ -916,6 +916,7 @@ app.post('/api/v1/navigate', (req, res) =>
 
 /**
  * Mark a navigation session completed. Compact write only — no geometry, no GPS trail.
+ * Body: { event: 'arrived' | 'superseded', visitorLabel?: string }
  * Called once when API_DEMO arrives or starts a new route.
  */
 app.post('/api/v1/navigate/:sessionId/complete', (req, res) =>
