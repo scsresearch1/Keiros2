@@ -221,7 +221,7 @@ export function sessionsFromNavigation(rows: NavigationSession[]): AccessSession
     const startedAtMs = parseStamp(row.createdAt)
     const endedAtMs = parseStamp(row.endedAt ?? null)
     const plannedMin = plannedMinutes(row)
-    const live = row.status === 'Active' && !Number.isFinite(endedAtMs) && row.status !== 'Failed'
+    const live = row.status === 'Active' && !Number.isFinite(endedAtMs)
     const channel: AccessChannel = row.source === 'TOUR_APP' ? 'App' : 'API'
     const propertyId = row.complexId || row.buildingId || row.unitId
     const propertyName = row.complexName || row.buildingName || 'Unknown property'
