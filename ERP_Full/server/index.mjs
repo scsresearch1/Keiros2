@@ -965,7 +965,7 @@ app.post('/api/v1/navigate/:sessionId/complete', (req, res) =>
   }),
 )
 
-app.get('/api/v1/conditions', (req, res) => {
+app.get('/api/v1/conditions', (req, res) =>
   withAuth(req, res, 'maps:read', async () => {
     const lat = Number(req.query.lat)
     const lng = Number(req.query.lng)
