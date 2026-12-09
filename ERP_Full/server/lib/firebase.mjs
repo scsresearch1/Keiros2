@@ -170,6 +170,40 @@ export async function loadCollection(name) {
   }
 }
 
+/** Single-document read. Prefer this over loadCollection when only one id is needed. */
+export async function loadDoc(collection, id) {
+  const key = String(id || '').trim()
+  if (!key) return null
+
+  if (FORCE_LOCAL || (useLocalFallback && Date.now() < fallbackUntil)) {
+    return memStore(collection).get(key) ?? null
+  }
+
+  const db = getDb()
+  if (!db) {
+    return memStore(collection).get(key) ?? null
+  }
+
+  try {
+    const snap = await db.collection(collection).doc(key).get()
+    if (!snap.exists) return null
+    const data = snap.data() || {}
+    const { _seededAt, _updatedAt, ...rest } = data
+    const row = { ...rest, id: String(rest.id ?? snap.id) }
+    memStore(collection).set(key, row)
+    fromFirestore.add(collection)
+    firestoreWarmed = true
+    clearFallback()
+    return row
+  } catch (err) {
+    if (isQuotaError(err)) {
+      noteFallback(`quota exceeded reading ${collection}/${key}`)
+      return memStore(collection).get(key) ?? null
+    }
+    throw err
+  }
+}
+
 export async function upsert(collection, id, data) {
   const payload = { ...data, id, _updatedAt: new Date().toISOString() }
   for (const [k, v] of Object.entries(payload)) {

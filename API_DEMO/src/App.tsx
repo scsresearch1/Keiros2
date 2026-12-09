@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
+  completeNavigationSession,
   fetchHealth,
   fetchHierarchy,
   navigate,
@@ -213,6 +214,7 @@ export default function App() {
   const [indoorSession, setIndoorSession] = useState<IndoorKind | null>(null)
   /** Outdoor walk: puck is within ~5–10 ft of destination D. */
   const [outdoorArrived, setOutdoorArrived] = useState(false)
+  const completedSessionRef = useRef<string | null>(null)
   /** Traveler is beside the first saved point — show the centered campus prompt. */
   const [nearCampusSwitch, setNearCampusSwitch] = useState(false)
   /** User chose On Campus navigation, so the outdoor map keeps the saved route. */
@@ -524,6 +526,7 @@ export default function App() {
       //   setLoading(false)
       //   return
       // }
+      const previousSessionId = result?.sessionId
       const nav = await navigate(apiKey, {
         complexId,
         buildingId,
@@ -531,6 +534,8 @@ export default function App() {
         unitId,
         startMode: mode,
         viaParking: false,
+        source: 'API_DEMO',
+        ...(operatorName.trim() ? { visitorLabel: operatorName.trim() } : {}),
         // ...(dbParking
         //   ? {
         //       parkingId: dbParking.id,
@@ -547,6 +552,9 @@ export default function App() {
             }
           : {}),
       })
+      if (previousSessionId && previousSessionId !== nav.sessionId) {
+        void completeNavigationSession(apiKey, previousSessionId, 'superseded')
+      }
       // Prefer DB parking pin. Skip OSM lot align when we already have Keiros parking.
       let routed = nav
       // if (viaParking && dbParking) {
@@ -1131,6 +1139,14 @@ export default function App() {
     campusDismissed.current = false
     campusSpokenFor.current = null
   }, [result?.sessionId])
+
+  useEffect(() => {
+    const sessionId = result?.sessionId
+    if (!outdoorArrived || !sessionId || !apiKey) return
+    if (completedSessionRef.current === sessionId) return
+    completedSessionRef.current = sessionId
+    void completeNavigationSession(apiKey, sessionId, 'arrived')
+  }, [outdoorArrived, result?.sessionId, apiKey])
 
   useEffect(() => {
     if (!result) return

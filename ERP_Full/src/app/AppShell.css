@@ -68,6 +68,17 @@
   color: var(--sidebar-muted);
 }
 
+.app-shell__build {
+  font-family: var(--font);
+  font-size: 0.64rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: var(--sidebar-muted);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.9;
+}
+
 .app-shell__nav {
   display: flex;
   flex-direction: column;

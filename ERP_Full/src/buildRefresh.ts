@@ -1,10 +1,15 @@
 /** Deployed build id (injected at Vite build time). */
 declare const __KEIROS_BUILD_ID__: string
 
-const BUILD_ID =
+export const BUILD_ID =
   typeof __KEIROS_BUILD_ID__ !== 'undefined' && __KEIROS_BUILD_ID__
     ? String(__KEIROS_BUILD_ID__)
     : 'dev'
+
+export function shortBuildId(id = BUILD_ID) {
+  const value = String(id || 'dev')
+  return /^[0-9a-f]{7,40}$/i.test(value) ? value.slice(0, 7) : value
+}
 
 const RELOAD_FLAG = 'keiros_erp_hard_reload_for'
 const ASSET_STORE = 'keiros_erp_asset_sig'

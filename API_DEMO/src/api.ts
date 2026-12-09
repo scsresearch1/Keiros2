@@ -436,12 +436,14 @@ export async function navigate(
     originLatitude?: number
     originLongitude?: number
     originLabel?: string
+    visitorLabel?: string
+    source?: 'API_DEMO' | 'TOUR_APP'
   },
 ) {
   const res = await fetch(`${API_BASE}/api/v1/navigate`, {
     method: 'POST',
     headers: headers(apiKey),
-    body: JSON.stringify(body),
+    body: JSON.stringify({ source: 'API_DEMO', ...body }),
   })
   const raw = await parse<NavigateResult & { outdoor?: NavigateResult['outdoor'] & { walk?: NavigateResult['walk'] } }>(
     res,
@@ -484,6 +486,25 @@ export async function navigate(
     result.destination.longitude,
   )
   return ensureOriginExitIndoor(result)
+}
+
+/** One compact complete write — no GPS, geometry, or step payload. */
+export async function completeNavigationSession(
+  apiKey: string,
+  sessionId: string,
+  event: 'arrived' | 'superseded' = 'arrived',
+) {
+  const id = sessionId.trim()
+  if (!apiKey || !id) return
+  try {
+    await fetch(`${API_BASE}/api/v1/navigate/${encodeURIComponent(id)}/complete`, {
+      method: 'POST',
+      headers: headers(apiKey),
+      body: JSON.stringify({ event }),
+    })
+  } catch {
+    // Session log is best-effort and must not affect routing.
+  }
 }
 
 const INSIDE_START_M = 45

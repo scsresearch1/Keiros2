@@ -1,4 +1,13 @@
-import type { ApiClient, DwellMetric, Journey, MapLocation, Route, TenantActivity, Tour } from './schema'
+import type {
+  ApiClient,
+  DwellMetric,
+  Journey,
+  MapLocation,
+  NavigationSession,
+  Route,
+  TenantActivity,
+  Tour,
+} from './schema'
 
 export type AccessChannel = 'App' | 'API'
 export type AccessStatus = 'Live' | 'Completed'
@@ -25,6 +34,7 @@ export type AccessSession = {
   live: boolean
   /** Set for finished visits. Live visits resolve a shared start time. */
   startedAt: string | null
+  endedAt: string | null
   stops: PathStop[]
   tourId: string | null
   tourName: string | null
@@ -167,6 +177,7 @@ export function buildAccessSessions(source: SessionSource): AccessSession[] {
         seedElapsedMin: Math.round(plannedMin * (0.28 + (spread % 35) / 100) * 10) / 10,
         live,
         startedAt: live ? null : new Date(startedMs).toISOString(),
+        endedAt: null,
         stops: buildStops(route, source.locations, journey.propertyId, plannedMin, hash(id)),
         tourId: tour?.id ?? null,
         tourName: tour?.tourName ?? null,
@@ -181,6 +192,85 @@ export function buildAccessSessions(source: SessionSource): AccessSession[] {
   })
 
   return sessions
+}
+
+const LIVE_MAX_MS = 4 * 60 * 60 * 1000
+
+function parseStamp(value: string | null | undefined): number {
+  if (!value) return NaN
+  const trimmed = String(value).trim()
+  if (!trimmed) return NaN
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(trimmed)) {
+    const withSec = trimmed.length === 16 ? `${trimmed}:00` : trimmed
+    return Date.parse(`${withSec.replace(' ', 'T')}Z`)
+  }
+  return Date.parse(trimmed)
+}
+
+function plannedMinutes(row: NavigationSession) {
+  const outdoor = Number(row.outdoorDurationMin) || 0
+  const walk = Number(row.walkDurationMin) || 0
+  const indoor = Number(row.indoorWalkMin) || 0
+  const total = outdoor + (walk && walk !== outdoor ? walk : 0) + indoor
+  return Math.max(0.1, Math.round(total * 10) / 10)
+}
+
+/** Map compact Firestore navigation_sessions into the Live Sessions table. */
+export function sessionsFromNavigation(rows: NavigationSession[]): AccessSession[] {
+  return rows.map((row) => {
+    const startedAtMs = parseStamp(row.createdAt)
+    const endedAtMs = parseStamp(row.endedAt ?? null)
+    const plannedMin = plannedMinutes(row)
+    const live = row.status === 'Active' && !Number.isFinite(endedAtMs) && row.status !== 'Failed'
+    const channel: AccessChannel = row.source === 'TOUR_APP' ? 'App' : 'API'
+    const propertyId = row.complexId || row.buildingId || row.unitId
+    const propertyName = row.complexName || row.buildingName || 'Unknown property'
+    const unitLabel = row.unitName || row.unitCode || 'Unit'
+    const operatorName = (row.visitorLabel || '').trim() || row.clientName || 'API client'
+    const durationMin = Number.isFinite(endedAtMs) && Number.isFinite(startedAtMs)
+      ? Math.max(0.1, Math.round(((endedAtMs - startedAtMs) / 60_000) * 10) / 10)
+      : plannedMin
+    const startLabel =
+      row.startMode === 'live' ? 'Live start' : row.startMode === 'custom' ? 'Chosen start' : 'Start'
+    return {
+      id: row.id,
+      channel,
+      propertyId,
+      propertyName,
+      operatorName,
+      routeId: row.unitId || row.id,
+      routeName: `Entry → ${unitLabel}`,
+      plannedMin: live ? plannedMin : durationMin,
+      seedElapsedMin: plannedMin,
+      live,
+      startedAt: Number.isFinite(startedAtMs) ? new Date(startedAtMs).toISOString() : row.createdAt,
+      endedAt: Number.isFinite(endedAtMs) ? new Date(endedAtMs).toISOString() : null,
+      stops: [
+        {
+          locationId: `${row.id}-start`,
+          name: startLabel,
+          floorLabel: '',
+          buildingName: '',
+          plannedMin: Math.max(0.1, Math.round((plannedMin * 0.7) * 10) / 10),
+        },
+        {
+          locationId: row.unitId || `${row.id}-unit`,
+          name: unitLabel,
+          floorLabel: row.floorLabel || '',
+          buildingName: row.buildingName || '',
+          plannedMin: Math.max(0.1, Math.round((plannedMin * 0.3) * 10) / 10),
+        },
+      ],
+      tourId: null,
+      tourName: null,
+      tourSteps: 0,
+      tenantId: null,
+      tenantName: null,
+      tenantDestination: null,
+      apiClientId: row.apiClientId || null,
+      apiClientName: row.clientName || null,
+    }
+  })
 }
 
 function readAnchor(id: string, seedElapsedMin: number, nowMs: number) {
@@ -199,20 +289,30 @@ function readAnchor(id: string, seedElapsedMin: number, nowMs: number) {
 }
 
 export function resolveSession(session: AccessSession, nowMs: number): ResolvedSession {
-  if (!session.live) {
-    const startedAtMs = Date.parse(session.startedAt ?? '') || nowMs
+  const parsedStart = Date.parse(session.startedAt ?? '')
+  const staleLive =
+    session.live && Number.isFinite(parsedStart) && nowMs - parsedStart >= LIVE_MAX_MS
+  if (!session.live || staleLive) {
+    const startedAtMs = Number.isFinite(parsedStart) ? parsedStart : nowMs
+    const parsedEnd = Date.parse(session.endedAt ?? '')
+    const endedAtMs = Number.isFinite(parsedEnd)
+      ? parsedEnd
+      : startedAtMs + session.plannedMin * 60_000
+    const durationMin = Math.max(0.1, Math.round(((endedAtMs - startedAtMs) / 60_000) * 10) / 10)
     return {
       ...session,
       status: 'Completed',
       startedAtMs,
-      endedAtMs: startedAtMs + session.plannedMin * 60_000,
-      durationMin: session.plannedMin,
+      endedAtMs,
+      durationMin,
       reachedCount: session.stops.length,
       stopDwellMin: session.stops.map((stop) => stop.plannedMin),
     }
   }
 
-  const startedAtMs = readAnchor(session.id, session.seedElapsedMin, nowMs)
+  const startedAtMs = Number.isFinite(parsedStart)
+    ? parsedStart
+    : readAnchor(session.id, session.seedElapsedMin, nowMs)
   const durationMin = Math.max(0.1, (nowMs - startedAtMs) / 60_000)
   const stopDwellMin: Array<number | null> = session.stops.map(() => null)
   let remain = durationMin

@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { existsSync } from 'node:fs'
 import dotenv from 'dotenv'
-import { loadCollection, upsert, isUsingLocalFallback, dataSourceLabel } from './lib/firebase.mjs'
+import { loadCollection, loadDoc, upsert, isUsingLocalFallback, dataSourceLabel } from './lib/firebase.mjs'
 import { authenticateApiKey, extractApiKey, requireScope } from './lib/auth.mjs'
 import { buildIndoorExitJourney, buildIndoorJourney, serializeStop } from './lib/indoor.mjs'
 import {
@@ -182,6 +182,15 @@ app.get('/api/health', (_req, res) => {
     firestoreLive: mode === 'firestore' || mode === 'firestore-cache',
   })
 })
+
+function cleanVisitorLabel(value) {
+  if (typeof value !== 'string') return ''
+  return value
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80)
+}
 
 function cleanOriginLabel(value) {
   if (typeof value !== 'string') return ''
@@ -747,6 +756,7 @@ app.post('/api/v1/navigate', (req, res) =>
     const journeySteps = buildJourneySteps(drive, walk, indoor, unit.name, indoorExit)
 
     const sessionId = rid
+    const visitorLabel = cleanVisitorLabel(req.body?.visitorLabel)
     const session = {
       id: sessionId,
       createdAt: stamp(),
@@ -754,6 +764,7 @@ app.post('/api/v1/navigate', (req, res) =>
       source: req.body?.source === 'TOUR_APP' ? 'TOUR_APP' : 'API_DEMO',
       apiClientId: auth.apiClientId,
       clientName: auth.clientName,
+      visitorLabel: visitorLabel || null,
       complexId: complex?.id ?? building.complexId ?? null,
       complexName: complex?.name ?? building.complexName ?? unit.complexName ?? null,
       buildingId: building.id,
@@ -903,7 +914,58 @@ app.post('/api/v1/navigate', (req, res) =>
   }),
 )
 
-app.get('/api/v1/conditions', (req, res) =>
+/**
+ * Mark a navigation session completed. Compact write only — no geometry, no GPS trail.
+ * Called once when API_DEMO arrives or starts a new route.
+ */
+app.post('/api/v1/navigate/:sessionId/complete', (req, res) =>
+  withAuth(req, res, null, async (auth, rid) => {
+    if (!requireScope(auth, 'routes:read') && !requireScope(auth, 'maps:read')) {
+      const err = new Error('API key lacks maps:read or routes:read scope')
+      err.status = 403
+      throw err
+    }
+    const sessionId = String(req.params.sessionId || '').trim()
+    if (!sessionId) {
+      const err = new Error('sessionId is required')
+      err.status = 400
+      throw err
+    }
+    const existing = await loadDoc('navigation_sessions', sessionId)
+    if (!existing) {
+      const err = new Error('Navigation session not found')
+      err.status = 404
+      throw err
+    }
+    if (existing.apiClientId && existing.apiClientId !== auth.apiClientId) {
+      const err = new Error('Session belongs to a different API client')
+      err.status = 403
+      throw err
+    }
+    if (existing.status === 'Completed') {
+      return {
+        body: { sessionId, status: 'Completed', endedAt: existing.endedAt ?? null, alreadyComplete: true },
+        logMeta: { sessionId, skipped: true },
+      }
+    }
+    const eventRaw = String(req.body?.event || 'arrived').toLowerCase()
+    const completeEvent = eventRaw === 'superseded' ? 'superseded' : 'arrived'
+    const endedAt = stamp()
+    await upsert('navigation_sessions', sessionId, {
+      ...existing,
+      id: sessionId,
+      status: 'Completed',
+      endedAt,
+      completeEvent,
+    })
+    return {
+      body: { sessionId, status: 'Completed', endedAt, completeEvent },
+      logMeta: { sessionId, completeEvent },
+    }
+  }),
+)
+
+app.get('/api/v1/conditions', (req, res) => {
   withAuth(req, res, 'maps:read', async () => {
     const lat = Number(req.query.lat)
     const lng = Number(req.query.lng)

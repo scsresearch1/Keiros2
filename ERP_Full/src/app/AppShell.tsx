@@ -8,6 +8,7 @@ import { useErpData } from '../data/ErpDataProvider'
 import { timeZoneForCity } from '../time/clock'
 import { useLocationClock } from '../time/LocationClockProvider'
 import { useTheme } from '../theme/ThemeProvider'
+import { shortBuildId } from '../buildRefresh'
 import {
   AccessIntegrationPage,
   AlertsPage,
@@ -246,6 +247,7 @@ export function AppShell({ email, onSignOut, onSessionExpired }: AppShellProps) 
           <span className="app-shell__brand-text">
             Keiros
             <small>ERP</small>
+            <span className="app-shell__build">Build {shortBuildId()}</span>
           </span>
         </div>
 

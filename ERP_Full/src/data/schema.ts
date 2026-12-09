@@ -422,14 +422,16 @@ export type ApiLog = {
   meta?: Record<string, unknown> | null
 }
 
-/** Live navigation requests from API_DEMO → ERP API server */
+/** Compact visit row from API_DEMO / Tour App → Firestore `navigation_sessions`. */
 export type NavigationSession = {
   id: string
   createdAt: string
+  endedAt?: string | null
   status: 'Active' | 'Completed' | 'Failed'
   source: string
   apiClientId: string
   clientName: string
+  visitorLabel?: string | null
   complexId: string | null
   complexName: string | null
   buildingId: string
@@ -440,13 +442,16 @@ export type NavigationSession = {
   unitName: string
   unitCode: string
   originMiles: number
+  startMode?: string
   outdoorDistanceMiles: number
   outdoorDurationMin: number
+  walkDurationMin?: number
   indoorWalkMin: number
   trafficLevel: string
   weatherSummary: string | null
   temperatureF: number | null
   requestPath: string
+  completeEvent?: string | null
 }
 
 export type Alert = {

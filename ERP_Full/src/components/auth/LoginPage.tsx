@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { DEFAULT_EMAIL, DEFAULT_PASSWORD } from '../../auth/credentials'
 import { firebaseSignIn, isFirebaseEnabled } from '../../firebase'
+import { shortBuildId } from '../../buildRefresh'
 import keirosLogo from '../../assets/keiros-logo.png'
 import './LoginPage.css'
 
@@ -313,15 +314,6 @@ export function LoginPage({ onBack, onSuccess, initialNotice = null }: LoginPage
               onTogglePassword={() => setShowPassword((value) => !value)}
               onRemember={setRemember}
               onSubmit={handleLogin}
-              onForgot={() => {
-                setView('forgot')
-                setBanner(null)
-                setFieldError(null)
-              }}
-              onHelp={() => {
-                setView('help')
-                setBanner(null)
-              }}
             />
           ) : null}
 
@@ -423,14 +415,7 @@ export function LoginPage({ onBack, onSuccess, initialNotice = null }: LoginPage
 
           {view !== 'verifying' ? (
             <footer className="trust-bar">
-              <p>Authorized users only</p>
-              <nav>
-                <a href="#privacy">Privacy Policy</a>
-                <a href="#terms">Terms of Use</a>
-                <button type="button" className="text-link trust-link" onClick={() => setView('help')}>
-                  Support
-                </button>
-              </nav>
+              <p>Build {shortBuildId()}</p>
             </footer>
           ) : null}
         </section>
@@ -470,8 +455,6 @@ type LoginCardProps = {
   onTogglePassword: () => void
   onRemember: (value: boolean) => void
   onSubmit: (event: FormEvent<HTMLFormElement>) => void
-  onForgot: () => void
-  onHelp: () => void
 }
 
 function LoginCard({
@@ -486,8 +469,6 @@ function LoginCard({
   onTogglePassword,
   onRemember,
   onSubmit,
-  onForgot,
-  onHelp,
 }: LoginCardProps) {
   return (
     <>
@@ -541,16 +522,10 @@ function LoginCard({
             />
             Remember me
           </label>
-          <button type="button" className="text-link" onClick={onForgot}>
-            Forgot password
-          </button>
         </div>
 
         <button type="submit" className="btn solid">
           Sign in
-        </button>
-        <button type="button" className="text-link center" onClick={onHelp}>
-          Login help
         </button>
       </form>
     </>

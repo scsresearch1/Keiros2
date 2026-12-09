@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import type { PageId } from '../app/nav'
 import {
-  buildAccessSessions,
   openSessionInNewTab,
   resolveSession,
+  sessionsFromNavigation,
   typicalDwell,
   type ResolvedSession,
 } from '../data/accessSessions'
@@ -157,7 +157,7 @@ function formatMinNumber(min: number) {
 
 /* ─── Live Sessions ─── */
 export function JourneyTrackingPage(_props: PageProps) {
-  const { data } = useErpData()
+  const { data, refresh } = useErpData()
   const { formatDateTime } = useLocationClock()
   const now = useNow()
   const [propertyId, setPropertyId] = useState('all')
@@ -166,27 +166,25 @@ export function JourneyTrackingPage(_props: PageProps) {
   const [notice, setNotice] = useState('')
 
   const blueprints = useMemo(
-    () =>
-      buildAccessSessions({
-        journeys: data.journeys,
-        routes: data.routes,
-        locations: data.locations,
-        tours: data.tours,
-        tenantActivity: data.tenantActivity,
-        apiClients: data.apiClients,
-      }),
-    [data.journeys, data.routes, data.locations, data.tours, data.tenantActivity, data.apiClients],
+    () => sessionsFromNavigation(data.navigationSessions),
+    [data.navigationSessions],
   )
 
-  const propertyOptions = useMemo(
-    () => [
+  const propertyOptions = useMemo(() => {
+    const seen = new Map<string, { id: string; label: string; hint: string }>()
+    for (const row of data.navigationSessions) {
+      const id = row.complexId || row.buildingId
+      const label = row.complexName || row.buildingName
+      if (id && label && !seen.has(id)) seen.set(id, { id, label, hint: row.buildingName || '' })
+    }
+    for (const site of data.siteProperties) {
+      if (!seen.has(site.id)) seen.set(site.id, { id: site.id, label: site.name, hint: site.city })
+    }
+    return [
       { id: 'all', label: 'All properties', hint: 'Every site' },
-      ...data.siteProperties
-        .map((site) => ({ id: site.id, label: site.name, hint: site.city }))
-        .sort((a, b) => a.label.localeCompare(b.label)),
-    ],
-    [data.siteProperties],
-  )
+      ...[...seen.values()].sort((a, b) => a.label.localeCompare(b.label)),
+    ]
+  }, [data.navigationSessions, data.siteProperties])
 
   const shown = useMemo(() => {
     return blueprints
@@ -246,10 +244,16 @@ export function JourneyTrackingPage(_props: PageProps) {
     <>
       <PageHeader
         title="Live Sessions"
-        subtitle="Each App or API visit, with start, end, and time on site."
+        subtitle="Each App or API visit written to Firebase, with start, end, and time on site."
         actions={
           <ActionBar>
-            <button type="button" className="k-btn k-btn--ghost" onClick={() => flash(setNotice, 'Session list updated.')}>
+            <button
+              type="button"
+              className="k-btn k-btn--ghost"
+              onClick={() => {
+                void refresh().then(() => flash(setNotice, 'Session list updated.'))
+              }}
+            >
               Refresh
             </button>
             <button type="button" className="k-btn k-btn--ghost" onClick={exportReport} disabled={!shown.length}>
@@ -259,8 +263,8 @@ export function JourneyTrackingPage(_props: PageProps) {
         }
       />
       <HelpNote title="Session log">
-        One row is one visit. App rows are people using the tour app. API rows are integrations calling
-        navigation. Select a row to open the path, time at each stop, guided tour, and tenant visits in a new tab.
+        One row is one real visit from API_DEMO or the tour app. App rows are the tour app. API rows are
+        integrations. Select a row for start, end, and destination. Older open visits close after four hours.
       </HelpNote>
       <KpiRow
         items={[
@@ -399,16 +403,9 @@ export function SessionPathPage({ sessionId, onNavigate }: PageProps & { session
   const now = useNow()
 
   const session = useMemo(() => {
-    const match = buildAccessSessions({
-      journeys: data.journeys,
-      routes: data.routes,
-      locations: data.locations,
-      tours: data.tours,
-      tenantActivity: data.tenantActivity,
-      apiClients: data.apiClients,
-    }).find((item) => item.id === sessionId)
+    const match = sessionsFromNavigation(data.navigationSessions).find((item) => item.id === sessionId)
     return match ? resolveSession(match, now) : null
-  }, [data, sessionId, now])
+  }, [data.navigationSessions, sessionId, now])
 
   const dwellRows = data.dwellMetrics.filter((metric) => metric.propertyId === session?.propertyId)
   const tenants = data.tenantActivity.filter((item) => item.propertyId === session?.propertyId)
