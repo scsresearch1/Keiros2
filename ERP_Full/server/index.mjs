@@ -699,6 +699,7 @@ app.post('/api/v1/navigate', (req, res) =>
     } else {
       const arrival = await choosePointToPoint(outdoorStart, routeTarget, {
         destLabel: unit.name || entrancePoint.name,
+        continueInside: indoorContinues,
       })
       parking = arrival.parking
       drive = arrival.drive

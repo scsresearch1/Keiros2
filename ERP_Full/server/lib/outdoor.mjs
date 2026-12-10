@@ -1038,6 +1038,9 @@ function directWalk(spot, entrance) {
  */
 export async function choosePointToPoint(origin, destination, opts = {}) {
   const destLabel = opts.destLabel || 'destination'
+  const arriveLabel = opts.continueInside
+    ? 'Now continue inside navigation'
+    : `Arrive at ${destLabel}`
   const toDest = metersBetween(origin, destination)
 
   if (toDest <= AT_ENTRANCE_M) {
@@ -1065,7 +1068,9 @@ export async function choosePointToPoint(origin, destination, opts = {}) {
             id: 'wlk-0',
             phase: 'walk',
             index: 0,
-            instruction: `You're at ${destLabel} — continue inside if needed`,
+            instruction: opts.continueInside
+              ? 'Now continue inside navigation'
+              : `You're at ${destLabel} — continue inside if needed`,
             roadName: null,
             distanceM: 0,
             durationSec: 0,
@@ -1096,14 +1101,14 @@ export async function choosePointToPoint(origin, destination, opts = {}) {
       phase: 'walk',
       idPrefix: 'wlk',
       departLabel: `Walk toward ${destLabel}`,
-      arriveLabel: `Arrive at ${destLabel}`,
+      arriveLabel,
     })
     if (!isRoadSnapped(walk)) {
       const viaRoads = await fetchOsrm('driving', origin, destination, {
         phase: 'walk',
         idPrefix: 'wlk',
         departLabel: `Walk toward ${destLabel}`,
-        arriveLabel: `Arrive at ${destLabel}`,
+        arriveLabel,
       })
       if (isRoadSnapped(viaRoads)) walk = { ...viaRoads, profile: 'foot' }
     }
@@ -1125,7 +1130,7 @@ export async function choosePointToPoint(origin, destination, opts = {}) {
     phase: 'drive',
     idPrefix: 'drv',
     departLabel: `Drive toward ${destLabel}`,
-    arriveLabel: `Arrive at ${destLabel}`,
+    arriveLabel,
   })
   return {
     parking: {

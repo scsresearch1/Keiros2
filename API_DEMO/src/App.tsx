@@ -219,6 +219,7 @@ export default function App() {
   const [nearCampusSwitch, setNearCampusSwitch] = useState(false)
   /** User chose On Campus navigation, so the outdoor map keeps the saved route. */
   const [campusNav, setCampusNav] = useState(false)
+  const [campusPromptHidden, setCampusPromptHidden] = useState(false)
   const campusDismissed = useRef(false)
   const campusSpokenFor = useRef<string | null>(null)
   /** Google Maps–style live GPS follow. Next/Previous stay available as optional manual control. */
@@ -772,10 +773,11 @@ export default function App() {
   const voiceStepRaw = voiceSteps[journeyIndex] ?? null
   const voiceStepAllowed = Boolean(voiceStepRaw)
   const onFinalStep = voiceSteps.length > 0 && journeyIndex >= voiceSteps.length - 1
+  const indoorStillAhead = voiceSteps.some((step, index) => index > journeyIndex && step.phase === 'indoor')
   const arrivedLabel = result?.destination?.label
     ? `You have arrived at ${result.destination.label}`
     : 'You have arrived'
-  const voiceCurrent = outdoorArrived && onFinalStep
+  const voiceCurrent = outdoorArrived && onFinalStep && !indoorStillAhead
     ? {
         id: `${result?.sessionId ?? 'route'}:arrived-outdoor`,
         phase: 'walk' as const,
@@ -1136,6 +1138,7 @@ export default function App() {
   useEffect(() => {
     setNearCampusSwitch(false)
     setCampusNav(false)
+    setCampusPromptHidden(false)
     campusDismissed.current = false
     campusSpokenFor.current = null
   }, [result?.sessionId])
@@ -1143,10 +1146,12 @@ export default function App() {
   useEffect(() => {
     const sessionId = result?.sessionId
     if (!outdoorArrived || !sessionId || !apiKey) return
+    const indoorLeft = (result?.journey.steps ?? []).some((step) => step.phase === 'indoor')
+    if (indoorLeft) return
     if (completedSessionRef.current === sessionId) return
     completedSessionRef.current = sessionId
     void completeNavigationSession(apiKey, sessionId, 'arrived', operatorName)
-  }, [outdoorArrived, result?.sessionId, apiKey, operatorName])
+  }, [outdoorArrived, result?.sessionId, result?.journey.steps, apiKey, operatorName])
 
   useEffect(() => {
     if (!result) return
@@ -1278,11 +1283,18 @@ export default function App() {
   )
   // Campus navigation stays on the outdoor map and follows the saved points.
   const showOutdoorMap = indoorSession == null || campusNav
+  const atInsideHandoff = /now continue inside/i.test(active?.instruction || '')
+  const showCampusCenter =
+    Boolean(result) &&
+    !campusNav &&
+    !campusPromptHidden &&
+    (nearCampusSwitch || atInsideHandoff)
   const canNavigate = Boolean(complexId && buildingId && floorId && unitId)
 
   function startCampusNavigation() {
     unlockVoiceFromGesture()
     campusDismissed.current = true
+    setCampusPromptHidden(true)
     setCampusNav(true)
     setNearCampusSwitch(false)
     userModeHoldUntil.current = Date.now() + 90_000
@@ -1642,17 +1654,19 @@ export default function App() {
                     if (!replacing && Date.now() >= manualHoldUntil.current) setJourneyIndex(0)
                   }}
                 />
-                {nearCampusSwitch ? (
+                {showCampusCenter ? (
                   <div className="demo-campus-prompt is-center" role="dialog" aria-label="On Campus navigation">
                     <p className="demo-campus-prompt__kicker">Campus navigation</p>
                     <strong>On Campus navigation</strong>
                     <span>
-                      You are at {nearestIndoorPoint(
-                        result,
-                        liveFix
-                          ? { latitude: liveFix.latitude, longitude: liveFix.longitude }
-                          : { latitude: result.origin.latitude, longitude: result.origin.longitude },
-                      )?.name || 'a mapped point'}. Follow the campus route from here.
+                      {atInsideHandoff
+                        ? 'Now continue inside navigation. Follow the campus route from here.'
+                        : `You are at ${nearestIndoorPoint(
+                            result,
+                            liveFix
+                              ? { latitude: liveFix.latitude, longitude: liveFix.longitude }
+                              : { latitude: result.origin.latitude, longitude: result.origin.longitude },
+                          )?.name || 'a mapped point'}. Follow the campus route from here.`}
                     </span>
                     <div className="demo-campus-prompt__actions">
                       <button
@@ -1667,6 +1681,7 @@ export default function App() {
                         className="demo-ghost demo-ghost--small"
                         onClick={() => {
                           campusDismissed.current = true
+                          setCampusPromptHidden(true)
                           setNearCampusSwitch(false)
                         }}
                       >
@@ -1675,7 +1690,7 @@ export default function App() {
                     </div>
                   </div>
                 ) : null}
-                {!nearCampusSwitch ? (
+                {!showCampusCenter ? (
                   <div className="demo-campus-prompt is-docked">
                     <button type="button" className="demo-indoor-next" onClick={startCampusNavigation}>
                       On Campus navigation
