@@ -452,6 +452,18 @@ export type NavigationSession = {
   temperatureF: number | null
   requestPath: string
   completeEvent?: string | null
+  /** Named mapped points on the inside-complex path. No coordinates. */
+  pathPoints?: NavigationPathPoint[]
+  reachedIndex?: number
+}
+
+export type NavigationPathPoint = {
+  id: string
+  name: string
+  floorLabel?: string
+  buildingName?: string
+  kind?: string
+  reachedAt?: string | null
 }
 
 export type Alert = {

@@ -57,6 +57,55 @@ function stamp() {
   return new Date().toISOString().replace('T', ' ').slice(0, 19)
 }
 
+/** Named mapped points only — no lat/lng, no GPS trail. */
+function compactPathPoint(stop, kind) {
+  if (!stop) return null
+  const name = String(stop.name || stop.code || '').trim()
+  if (!name) return null
+  return {
+    id: String(stop.id || name),
+    name,
+    floorLabel: String(stop.floorLabel || ''),
+    buildingName: String(stop.buildingName || ''),
+    kind: kind || 'inside',
+  }
+}
+
+function buildSessionPathPoints({ startLabel, indoorExit, indoor, unit, at }) {
+  const points = []
+  const seen = new Set()
+  function push(stop, kind) {
+    const point = compactPathPoint(stop, kind)
+    if (!point || seen.has(point.id)) return
+    seen.add(point.id)
+    points.push(point)
+  }
+  points.push({
+    id: 'start',
+    name: startLabel || 'Start',
+    floorLabel: '',
+    buildingName: '',
+    kind: 'start',
+    reachedAt: at,
+  })
+  seen.add('start')
+  for (const stop of indoorExit?.stops || []) push(stop, 'exit')
+  const inside = Array.isArray(indoor?.stops) ? indoor.stops : []
+  inside.forEach((stop, index) => {
+    push(stop, index === inside.length - 1 ? 'unit' : 'inside')
+  })
+  if (unit) push(unit, 'unit')
+  return points
+}
+
+function stampPathPoints(pathPoints, throughIndex, at) {
+  if (!Array.isArray(pathPoints) || !pathPoints.length) return pathPoints || []
+  return pathPoints.map((point, index) => {
+    if (index > throughIndex || point?.reachedAt) return point
+    return { ...point, reachedAt: at }
+  })
+}
+
 function requestId() {
   return `nav-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
@@ -129,19 +178,21 @@ async function withAuth(req, res, neededScope, handler) {
       return res.status(403).json({ error: 'API key lacks required scope', requestId: rid })
     }
     const result = await handler(auth, rid)
-    await logApiCall({
-      auth,
-      method: req.method,
-      path: req.path,
-      status: 200,
-      durationMs: Date.now() - started,
-      meta: {
-        requestId: rid,
-        apiKeyId: auth.apiKeyId,
-        authMode: auth.authMode,
-        ...(result?.logMeta || {}),
-      },
-    })
+    if (!result?.skipLog) {
+      await logApiCall({
+        auth,
+        method: req.method,
+        path: req.path,
+        status: 200,
+        durationMs: Date.now() - started,
+        meta: {
+          requestId: rid,
+          apiKeyId: auth.apiKeyId,
+          authMode: auth.authMode,
+          ...(result?.logMeta || {}),
+        },
+      })
+    }
     return res.json({ ...result.body, requestId: rid, durationMs: Date.now() - started })
   } catch (err) {
     const status = Number(err?.status) || 500
@@ -758,9 +809,19 @@ app.post('/api/v1/navigate', (req, res) =>
 
     const sessionId = rid
     const visitorLabel = cleanVisitorLabel(req.body?.visitorLabel)
+    const createdAt = stamp()
+    const startLabel =
+      startMode === 'live' ? 'Live start' : startMode === 'custom' ? 'Chosen start' : 'Start'
+    const pathPoints = buildSessionPathPoints({
+      startLabel,
+      indoorExit,
+      indoor,
+      unit,
+      at: createdAt,
+    })
     const session = {
       id: sessionId,
-      createdAt: stamp(),
+      createdAt,
       status: 'Active',
       source: req.body?.source === 'TOUR_APP' ? 'TOUR_APP' : 'API_DEMO',
       apiClientId: auth.apiClientId,
@@ -786,6 +847,8 @@ app.post('/api/v1/navigate', (req, res) =>
       weatherSummary: weather.summary ?? null,
       temperatureF: weather.temperatureF ?? null,
       requestPath: '/api/v1/navigate',
+      pathPoints,
+      reachedIndex: 0,
     }
     await upsert('navigation_sessions', sessionId, session)
 
@@ -954,6 +1017,8 @@ app.post('/api/v1/navigate/:sessionId/complete', (req, res) =>
     const completeEvent = eventRaw === 'superseded' ? 'superseded' : 'arrived'
     const endedAt = stamp()
     const visitorLabel = cleanVisitorLabel(req.body?.visitorLabel)
+    const pathPoints = Array.isArray(existing.pathPoints) ? existing.pathPoints : []
+    const lastIndex = Math.max(0, pathPoints.length - 1)
     await upsert('navigation_sessions', sessionId, {
       ...existing,
       id: sessionId,
@@ -961,10 +1026,85 @@ app.post('/api/v1/navigate/:sessionId/complete', (req, res) =>
       endedAt,
       completeEvent,
       ...(visitorLabel ? { visitorLabel } : {}),
+      ...(completeEvent === 'arrived' && pathPoints.length
+        ? {
+            pathPoints: stampPathPoints(pathPoints, lastIndex, endedAt),
+            reachedIndex: lastIndex,
+          }
+        : {}),
     })
     return {
       body: { sessionId, status: 'Completed', endedAt, completeEvent },
       logMeta: { sessionId, completeEvent },
+    }
+  }),
+)
+
+/**
+ * Mark a mapped inside-complex point reached. Compact write only — point id, no GPS.
+ * Body: { pointId?: string, indoorIndex?: number, visitorLabel?: string }
+ */
+app.post('/api/v1/navigate/:sessionId/progress', (req, res) =>
+  withAuth(req, res, null, async (auth) => {
+    if (!requireScope(auth, 'routes:read') && !requireScope(auth, 'maps:read')) {
+      const err = new Error('API key lacks maps:read or routes:read scope')
+      err.status = 403
+      throw err
+    }
+    const sessionId = String(req.params.sessionId || '').trim()
+    if (!sessionId) {
+      const err = new Error('sessionId is required')
+      err.status = 400
+      throw err
+    }
+    const existing = await loadDoc('navigation_sessions', sessionId)
+    if (!existing) {
+      const err = new Error('Navigation session not found')
+      err.status = 404
+      throw err
+    }
+    if (existing.apiClientId && existing.apiClientId !== auth.apiClientId) {
+      const err = new Error('Session belongs to a different API client')
+      err.status = 403
+      throw err
+    }
+    const pathPoints = Array.isArray(existing.pathPoints) ? existing.pathPoints : []
+    if (!pathPoints.length || existing.status === 'Completed') {
+      return {
+        body: { sessionId, ignored: true, reachedIndex: existing.reachedIndex ?? 0 },
+        skipLog: true,
+      }
+    }
+    const pointId = String(req.body?.pointId || '').trim()
+    const indoorIndexRaw = Number(req.body?.indoorIndex)
+    let idx = -1
+    if (pointId) idx = pathPoints.findIndex((point) => String(point?.id || '') === pointId)
+    if (idx < 0 && Number.isFinite(indoorIndexRaw) && indoorIndexRaw >= 0) {
+      const inside = pathPoints
+        .map((point, index) => ({ point, index }))
+        .filter((row) => row.point?.kind !== 'start')
+      idx = inside[Math.floor(indoorIndexRaw)]?.index ?? -1
+    }
+    const prev = Number.isFinite(Number(existing.reachedIndex)) ? Number(existing.reachedIndex) : 0
+    const reachedIndex = Math.max(prev, idx)
+    if (reachedIndex <= prev && pathPoints[reachedIndex]?.reachedAt) {
+      return {
+        body: { sessionId, reachedIndex: prev, unchanged: true },
+        skipLog: true,
+      }
+    }
+    const at = stamp()
+    const visitorLabel = cleanVisitorLabel(req.body?.visitorLabel)
+    await upsert('navigation_sessions', sessionId, {
+      ...existing,
+      id: sessionId,
+      pathPoints: stampPathPoints(pathPoints, reachedIndex, at),
+      reachedIndex,
+      ...(visitorLabel ? { visitorLabel } : {}),
+    })
+    return {
+      body: { sessionId, reachedIndex, pointId: pathPoints[reachedIndex]?.id ?? null },
+      skipLog: true,
     }
   }),
 )

@@ -160,6 +160,17 @@ function stampNow() {
   return new Date().toISOString().replace('T', ' ').slice(0, 19)
 }
 
+function parsePathStamp(value: string | null | undefined) {
+  if (!value) return NaN
+  const trimmed = String(value).trim()
+  if (!trimmed) return NaN
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(trimmed)) {
+    const withSec = trimmed.length === 16 ? `${trimmed}:00` : trimmed
+    return Date.parse(`${withSec.replace(' ', 'T')}Z`)
+  }
+  return Date.parse(trimmed)
+}
+
 export function JourneyTrackingPage(_props: PageProps) {
   const { data, refresh, upsert } = useErpData()
   const { formatDateTime } = useLocationClock()
@@ -226,11 +237,22 @@ export function JourneyTrackingPage(_props: PageProps) {
     }
     setEndingId(session.id)
     try {
+      const endedAt = stampNow()
+      const pathPoints = Array.isArray(row.pathPoints) ? row.pathPoints : []
+      const lastIndex = Math.max(0, pathPoints.length - 1)
       await upsert('navigationSessions', {
         ...row,
         status: 'Completed',
-        endedAt: stampNow(),
+        endedAt,
         completeEvent: 'erp-admin',
+        ...(pathPoints.length
+          ? {
+              pathPoints: pathPoints.map((point) =>
+                point.reachedAt ? point : { ...point, reachedAt: endedAt },
+              ),
+              reachedIndex: lastIndex,
+            }
+          : {}),
       })
       flash(setNotice, `Ended ${session.operatorName} at ${session.propertyName}.`)
     } catch {
@@ -454,6 +476,14 @@ export function SessionPathPage({ sessionId, onNavigate }: PageProps & { session
     return match ? resolveSession(match, now) : null
   }, [data.navigationSessions, sessionId, now])
 
+  useEffect(() => {
+    if (session?.status !== 'Live') return
+    const id = window.setInterval(() => {
+      void refresh()
+    }, 5000)
+    return () => window.clearInterval(id)
+  }, [session?.status, refresh])
+
   const dwellRows = data.dwellMetrics.filter((metric) => metric.propertyId === session?.propertyId)
   const tenants = data.tenantActivity.filter((item) => item.propertyId === session?.propertyId)
   const tour = data.tours.find((item) => item.id === session?.tourId) ?? null
@@ -503,7 +533,7 @@ export function SessionPathPage({ sessionId, onNavigate }: PageProps & { session
     <>
       <PageHeader
         title={session.operatorName}
-        subtitle={`${session.propertyName} · ${session.routeName}`}
+        subtitle={`${session.propertyName} · ${session.stops.length} mapped points · ${session.routeName}`}
         actions={
           <ActionBar>
             <button type="button" className="k-btn k-btn--ghost" onClick={() => onNavigate?.('journey-tracking')}>
@@ -526,7 +556,7 @@ export function SessionPathPage({ sessionId, onNavigate }: PageProps & { session
         items={[
           { label: 'Status', value: session.status, tone: session.status === 'Live' ? 'ok' : 'neutral' },
           { label: 'Duration', value: `${formatMinNumber(session.durationMin)} min`, hint: formatMinutes(session.durationMin) },
-          { label: 'Stops reached', value: `${session.reachedCount} of ${session.stops.length}` },
+          { label: 'Points reached', value: `${session.reachedCount} of ${session.stops.length}` },
           { label: 'Access', value: session.channel, tone: session.channel === 'App' ? 'info' : 'neutral', hint: session.apiClientName ?? 'Tour app' },
         ]}
       />
@@ -574,7 +604,13 @@ export function SessionPathPage({ sessionId, onNavigate }: PageProps & { session
           {session.stops.map((stop, index) => {
             const dwell = session.stopDwellMin[index]
             const state = dwell == null ? 'ahead' : index === session.reachedCount - 1 && session.status === 'Live' ? 'live' : 'done'
-            const arrived = new Date(session.startedAtMs + session.stops.slice(0, index).reduce((sum, item) => sum + item.plannedMin, 0) * 60_000)
+            const arrivedMs = parsePathStamp(stop.reachedAt)
+            const arrived = Number.isFinite(arrivedMs)
+              ? new Date(arrivedMs)
+              : new Date(
+                  session.startedAtMs +
+                    session.stops.slice(0, index).reduce((sum, item) => sum + item.plannedMin, 0) * 60_000,
+                )
             return (
               <li key={`${stop.locationId}-${index}`} className={`k-path__item is-${state}`}>
                 <span className="k-path__dot" aria-hidden />

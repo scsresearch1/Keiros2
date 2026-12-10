@@ -18,6 +18,8 @@ export type PathStop = {
   floorLabel: string
   buildingName: string
   plannedMin: number
+  reachedAt?: string | null
+  kind?: string
 }
 
 export type AccessSession = {
@@ -217,6 +219,44 @@ function plannedMinutes(row: NavigationSession) {
   return 0.1
 }
 
+function fallbackStops(row: NavigationSession, plannedMin: number): PathStop[] {
+  const startLabel =
+    row.startMode === 'live' ? 'Live start' : row.startMode === 'custom' ? 'Chosen start' : 'Start'
+  const unitLabel = row.unitName || row.unitCode || 'Unit'
+  return [
+    {
+      locationId: `${row.id}-start`,
+      name: startLabel,
+      floorLabel: '',
+      buildingName: '',
+      plannedMin: Math.max(0.1, Math.round(plannedMin * 0.7 * 10) / 10),
+    },
+    {
+      locationId: row.unitId || `${row.id}-unit`,
+      name: unitLabel,
+      floorLabel: row.floorLabel || '',
+      buildingName: row.buildingName || '',
+      plannedMin: Math.max(0.1, Math.round(plannedMin * 0.3 * 10) / 10),
+    },
+  ]
+}
+
+function stopsFromPathPoints(row: NavigationSession, plannedMin: number): PathStop[] {
+  const points = row.pathPoints
+  if (!Array.isArray(points) || points.length < 2) return fallbackStops(row, plannedMin)
+  const weights = points.map((_, index) => (index === 0 ? 1 : index === points.length - 1 ? 2.4 : 1))
+  const minutes = allocate(plannedMin, weights)
+  return points.map((point, index) => ({
+    locationId: point.id || `${row.id}-p${index}`,
+    name: point.name || `Point ${index + 1}`,
+    floorLabel: point.floorLabel || '',
+    buildingName: point.buildingName || '',
+    plannedMin: minutes[index] ?? 0.1,
+    reachedAt: point.reachedAt || null,
+    kind: point.kind || '',
+  }))
+}
+
 /** Map compact Firestore navigation_sessions into the Live Sessions table. */
 export function sessionsFromNavigation(rows: NavigationSession[]): AccessSession[] {
   return rows.map((row) => {
@@ -232,8 +272,6 @@ export function sessionsFromNavigation(rows: NavigationSession[]): AccessSession
     const durationMin = Number.isFinite(endedAtMs) && Number.isFinite(startedAtMs)
       ? Math.max(0.1, Math.round(((endedAtMs - startedAtMs) / 60_000) * 10) / 10)
       : plannedMin
-    const startLabel =
-      row.startMode === 'live' ? 'Live start' : row.startMode === 'custom' ? 'Chosen start' : 'Start'
     return {
       id: row.id,
       channel,
@@ -247,22 +285,7 @@ export function sessionsFromNavigation(rows: NavigationSession[]): AccessSession
       live,
       startedAt: Number.isFinite(startedAtMs) ? new Date(startedAtMs).toISOString() : row.createdAt,
       endedAt: Number.isFinite(endedAtMs) ? new Date(endedAtMs).toISOString() : null,
-      stops: [
-        {
-          locationId: `${row.id}-start`,
-          name: startLabel,
-          floorLabel: '',
-          buildingName: '',
-          plannedMin: Math.max(0.1, Math.round((plannedMin * 0.7) * 10) / 10),
-        },
-        {
-          locationId: row.unitId || `${row.id}-unit`,
-          name: unitLabel,
-          floorLabel: row.floorLabel || '',
-          buildingName: row.buildingName || '',
-          plannedMin: Math.max(0.1, Math.round((plannedMin * 0.3) * 10) / 10),
-        },
-      ],
+      stops: stopsFromPathPoints(row, live ? plannedMin : durationMin),
       tourId: null,
       tourName: null,
       tourSteps: 0,
@@ -290,10 +313,44 @@ function readAnchor(id: string, seedElapsedMin: number, nowMs: number) {
   }
 }
 
+function dwellBetween(fromMs: number, toMs: number) {
+  return Math.max(0.1, Math.round(((toMs - fromMs) / 60_000) * 10) / 10)
+}
+
+function resolveTrackedPath(
+  session: AccessSession,
+  nowMs: number,
+  startedAtMs: number,
+  endedAtMs: number | null,
+  completed: boolean,
+): { reachedCount: number; stopDwellMin: Array<number | null> } {
+  const lastReached = completed
+    ? session.stops.length
+    : Math.max(
+        1,
+        session.stops.reduce((count, stop, index) => (stop.reachedAt ? index + 1 : count), 0),
+      )
+  const stopDwellMin: Array<number | null> = session.stops.map((stop, index) => {
+    if (index >= lastReached) return null
+    const here = parseStamp(stop.reachedAt)
+    const startMs = Number.isFinite(here) ? here : startedAtMs
+    const next = session.stops[index + 1]
+    const nextMs = next?.reachedAt
+      ? parseStamp(next.reachedAt)
+      : completed && endedAtMs
+        ? endedAtMs
+        : nowMs
+    if (!Number.isFinite(nextMs) || nextMs <= startMs) return stop.plannedMin
+    return dwellBetween(startMs, nextMs)
+  })
+  return { reachedCount: lastReached, stopDwellMin }
+}
+
 export function resolveSession(session: AccessSession, nowMs: number): ResolvedSession {
   const parsedStart = Date.parse(session.startedAt ?? '')
   const staleLive =
     session.live && Number.isFinite(parsedStart) && nowMs - parsedStart >= LIVE_MAX_MS
+  const tracked = session.stops.some((stop) => Boolean(stop.reachedAt) || Boolean(stop.kind))
   if (!session.live || staleLive) {
     const startedAtMs = Number.isFinite(parsedStart) ? parsedStart : nowMs
     const parsedEnd = Date.parse(session.endedAt ?? '')
@@ -301,14 +358,19 @@ export function resolveSession(session: AccessSession, nowMs: number): ResolvedS
       ? parsedEnd
       : startedAtMs + session.plannedMin * 60_000
     const durationMin = Math.max(0.1, Math.round(((endedAtMs - startedAtMs) / 60_000) * 10) / 10)
+    const trackedPath = tracked
+      ? resolveTrackedPath(session, nowMs, startedAtMs, endedAtMs, true)
+      : {
+          reachedCount: session.stops.length,
+          stopDwellMin: session.stops.map((stop) => stop.plannedMin),
+        }
     return {
       ...session,
       status: 'Completed',
       startedAtMs,
       endedAtMs,
       durationMin,
-      reachedCount: session.stops.length,
-      stopDwellMin: session.stops.map((stop) => stop.plannedMin),
+      ...trackedPath,
     }
   }
 
@@ -316,6 +378,17 @@ export function resolveSession(session: AccessSession, nowMs: number): ResolvedS
     ? parsedStart
     : readAnchor(session.id, session.seedElapsedMin, nowMs)
   const durationMin = Math.max(0.1, (nowMs - startedAtMs) / 60_000)
+  if (tracked) {
+    return {
+      ...session,
+      status: 'Live',
+      startedAtMs,
+      endedAtMs: null,
+      durationMin,
+      ...resolveTrackedPath(session, nowMs, startedAtMs, null, false),
+    }
+  }
+
   const stopDwellMin: Array<number | null> = session.stops.map(() => null)
   let remain = durationMin
   let reachedCount = 0

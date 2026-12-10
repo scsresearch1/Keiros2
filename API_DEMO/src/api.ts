@@ -518,6 +518,30 @@ export async function completeNavigationSession(
   }
 }
 
+/** One compact inside-complex point write — id only, no GPS. */
+export async function reportNavigationProgress(
+  apiKey: string,
+  sessionId: string,
+  body: { pointId?: string; indoorIndex?: number; visitorLabel?: string },
+) {
+  const id = sessionId.trim()
+  if (!apiKey || !id) return
+  try {
+    const label = body.visitorLabel?.trim()
+    await fetch(`${API_BASE}/api/v1/navigate/${encodeURIComponent(id)}/progress`, {
+      method: 'POST',
+      headers: headers(apiKey),
+      body: JSON.stringify({
+        ...(body.pointId ? { pointId: body.pointId } : {}),
+        ...(Number.isFinite(body.indoorIndex) ? { indoorIndex: body.indoorIndex } : {}),
+        ...(label ? { visitorLabel: label } : {}),
+      }),
+    })
+  } catch {
+    // Session log is best-effort and must not affect routing.
+  }
+}
+
 const INSIDE_START_M = 45
 
 function metersBetween(

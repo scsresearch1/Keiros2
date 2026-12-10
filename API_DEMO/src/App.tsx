@@ -4,6 +4,7 @@ import {
   fetchHealth,
   fetchHierarchy,
   navigate,
+  reportNavigationProgress,
   phaseLabel,
   splitIndoorByKind,
   stitchOutdoorWithIndoor,
@@ -215,6 +216,7 @@ export default function App() {
   /** Outdoor walk: puck is within ~5–10 ft of destination D. */
   const [outdoorArrived, setOutdoorArrived] = useState(false)
   const completedSessionRef = useRef<string | null>(null)
+  const reportedPointRef = useRef<string | null>(null)
   /** Traveler is beside the first saved point — show the centered campus prompt. */
   const [nearCampusSwitch, setNearCampusSwitch] = useState(false)
   /** User chose On Campus navigation, so the outdoor map keeps the saved route. */
@@ -1141,17 +1143,38 @@ export default function App() {
     setCampusPromptHidden(false)
     campusDismissed.current = false
     campusSpokenFor.current = null
+    reportedPointRef.current = null
   }, [result?.sessionId])
 
   useEffect(() => {
     const sessionId = result?.sessionId
+    if (!sessionId || !apiKey) return
+    const step = voiceSteps[journeyIndex]
+    if (!step || step.phase !== 'indoor') return
+    const pointId = String(step.stopId || '').trim()
+    const indoorIndex = Number.isFinite(step.indoorIndex) ? step.indoorIndex : undefined
+    if (!pointId && indoorIndex == null) return
+    const key = `${sessionId}:${pointId || indoorIndex}`
+    if (reportedPointRef.current === key) return
+    reportedPointRef.current = key
+    void reportNavigationProgress(apiKey, sessionId, {
+      ...(pointId ? { pointId } : {}),
+      ...(indoorIndex != null ? { indoorIndex } : {}),
+      visitorLabel: operatorName,
+    })
+  }, [apiKey, journeyIndex, operatorName, result?.sessionId, voiceSteps])
+
+  useEffect(() => {
+    const sessionId = result?.sessionId
     if (!outdoorArrived || !sessionId || !apiKey) return
-    const indoorLeft = (result?.journey.steps ?? []).some((step) => step.phase === 'indoor')
-    if (indoorLeft) return
+    const indoorStillAhead = voiceSteps.some(
+      (step, index) => index > journeyIndex && step.phase === 'indoor',
+    )
+    if (indoorStillAhead) return
     if (completedSessionRef.current === sessionId) return
     completedSessionRef.current = sessionId
     void completeNavigationSession(apiKey, sessionId, 'arrived', operatorName)
-  }, [outdoorArrived, result?.sessionId, result?.journey.steps, apiKey, operatorName])
+  }, [outdoorArrived, result?.sessionId, voiceSteps, journeyIndex, apiKey, operatorName])
 
   useEffect(() => {
     if (!result) return
