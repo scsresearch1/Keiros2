@@ -647,11 +647,16 @@ function estimateSec(remainingM: number, speedMs: number | null, phase: string) 
   return Math.round(remainingM / (walk ? 1.35 : 11))
 }
 
+/** Visitor distance. Under 0.1 mile in feet, then miles. */
 export function formatDistanceM(meters: number) {
   if (!Number.isFinite(meters) || meters < 0) return '—'
-  if (meters < 1000) return `${Math.max(0, Math.round(meters / 10) * 10)} m`
-  const km = meters / 1000
-  return km < 10 ? `${km.toFixed(1)} km` : `${Math.round(km)} km`
+  const miles = meters / 1609.344
+  if (miles < 0.1) {
+    if (meters <= 0) return '0 ft'
+    return `${Math.max(1, Math.round(miles * 5280))} ft`
+  }
+  if (miles < 10) return `${miles.toFixed(1)} mi`
+  return `${Math.round(miles)} mi`
 }
 
 export function formatEta(sec: number) {

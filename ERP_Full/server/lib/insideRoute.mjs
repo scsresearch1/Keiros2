@@ -231,9 +231,15 @@ function signedTurn(fromBearing, toBearing) {
   return ((toBearing - fromBearing + 540) % 360) - 180
 }
 
-function metersLabel(distanceM) {
-  const n = Math.max(1, Math.round(Number(distanceM) || 0))
-  return `${n} meter${n === 1 ? '' : 's'}`
+function straightDistancePhrase(distanceM) {
+  const meters = Number(distanceM) || 0
+  const miles = meters / 1609.344
+  if (miles >= 0.1) {
+    if (miles < 10) return `${miles.toFixed(1)} miles`
+    return `${Math.round(miles)} miles`
+  }
+  const feet = Math.max(5, Math.round((meters * 3.280839895) / 5) * 5)
+  return `${feet} feet`
 }
 
 /** Cue for a saved point. Stair landings say to use the stairs. Other points speak like a map. */
@@ -269,7 +275,7 @@ function cueForStoredStop(stops, i) {
     if (delta <= -25) return { instruction: 'Turn left', title: 'Inside · Left', maneuver: 'left' }
   }
   return {
-    instruction: `Go straight for ${metersLabel(dist)}`,
+    instruction: `Go straight for ${straightDistancePhrase(dist)}`,
     title: 'Inside · Straight',
     maneuver: 'straight',
   }

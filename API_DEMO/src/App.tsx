@@ -29,6 +29,7 @@ import { withLiveDrive } from './liveDrive'
 import {
   corridorTravelMode,
   inferTravelMode,
+  formatDistanceM,
   matchLiveProgress,
   requestCompassPermission,
   useGeolocationWatch,
@@ -1846,14 +1847,13 @@ export default function App() {
                   {active.phase === 'drive' || active.phase === 'outdoor' ? (
                     <>
                       {active.roadName ? `${active.roadName} · ` : ''}
-                      {Math.round(
+                      {formatDistanceM(
                         wantsLiveGps && liveProgress
                           ? liveProgress.toNextManeuverM
                           : (active.distanceM ?? 0),
-                      )}{' '}
-                      m
+                      )}
                       {wantsLiveGps && liveProgress
-                        ? ` · ${Math.round(liveProgress.remainingM)} m trip`
+                        ? ` · ${formatDistanceM(liveProgress.remainingM)} trip`
                         : active.durationSec != null
                           ? ` · ${active.durationSec}s`
                           : ''}
@@ -1868,12 +1868,11 @@ export default function App() {
                   ) : active.phase === 'walk' ? (
                     <>
                       Pedestrian ·{' '}
-                      {Math.round(
+                      {formatDistanceM(
                         wantsLiveGps && liveProgress
                           ? liveProgress.toNextManeuverM
                           : (active.distanceM ?? 0),
-                      )}{' '}
-                      m
+                      )}
                       {active.roadName ? ` · ${active.roadName}` : ''}
                       {' · leave vehicle at parking'}
                     </>
@@ -1881,7 +1880,7 @@ export default function App() {
                     <>
                       {active.floorLabel || 'Inside'}
                       {active.stopType && !/^(sidewalk|s\d+)$/i.test(active.stopType) ? ` · ${active.stopType}` : ''}
-                      {active.distanceM ? ` · ~${Math.round(active.distanceM)} m` : ''}
+                      {active.distanceM ? ` · ~${formatDistanceM(active.distanceM)}` : ''}
                     </>
                   )}
                 </p>

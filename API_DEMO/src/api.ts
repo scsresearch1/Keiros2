@@ -297,9 +297,16 @@ function stepCode(step: JourneyStep) {
   return fromLine ? fromLine[1] : step.stopName || ''
 }
 
-function metersPhrase(distanceM: number) {
-  const n = Math.max(1, Math.round(distanceM || 0))
-  return `${n} meter${n === 1 ? '' : 's'}`
+/** Indoor "go straight" distance. Nearest 5 feet under 0.1 mile, then miles. */
+function straightDistancePhrase(distanceM: number) {
+  const meters = Number(distanceM) || 0
+  const miles = meters / 1609.344
+  if (miles >= 0.1) {
+    if (miles < 10) return `${miles.toFixed(1)} miles`
+    return `${Math.round(miles)} miles`
+  }
+  const feet = Math.max(5, Math.round((meters * 3.280839895) / 5) * 5)
+  return `${feet} feet`
 }
 
 function bearingDeg(a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }) {
@@ -343,7 +350,7 @@ function plainWalkCue(steps: JourneyStep[], indexes: number[], pos: number) {
     if (delta <= -25) return { instruction: 'Turn left', title: 'Inside · Left', maneuver: 'left' }
   }
   return {
-    instruction: `Go straight for ${metersPhrase(dist)}`,
+    instruction: `Go straight for ${straightDistancePhrase(dist)}`,
     title: 'Inside · Straight',
     maneuver: 'straight',
   }
@@ -395,6 +402,11 @@ function withStairCues(steps: JourneyStep[]) {
         return
       }
       if (step.maneuver === 'stairs' || /stairs/i.test(step.instruction)) return
+      const meterStraight = String(step.instruction || '').match(/^Go straight for (\d+(?:\.\d+)?) meters?$/i)
+      if (meterStraight) {
+        step.instruction = `Go straight for ${straightDistancePhrase(Number(meterStraight[1]))}`
+        return
+      }
       if (!mentionsSurveyCode(step)) return
       const cue = plainWalkCue(next, indexes, pos)
       step.instruction = cue.instruction

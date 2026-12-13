@@ -316,6 +316,15 @@ function shortenForVoice(instruction: string) {
   let text = instruction.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').replace(/[—–]/g, ' ').trim()
   // One clause only — drop everything after the first sentence break.
   text = (text.split(/[.!?]/)[0] || text).trim()
+  const straightMeters = text.match(/^Go straight for (\d+(?:\.\d+)?) meters?$/i)
+  if (straightMeters) {
+    const meters = Number(straightMeters[1])
+    const miles = meters / 1609.344
+    text =
+      miles >= 0.1
+        ? `Go straight for ${miles < 10 ? miles.toFixed(1) : Math.round(miles)} miles`
+        : `Go straight for ${Math.max(5, Math.round((meters * 3.280839895) / 5) * 5)} feet`
+  }
 
   const swaps: Array<[RegExp, string]> = [
     [/^Start driving toward\s+/i, 'Head toward '],
@@ -391,9 +400,9 @@ export function speakWeakGpsAlert(accuracyM: number, opts?: { force?: boolean })
   const now = Date.now()
   if (!opts?.force && now - lastWeakGpsAt < 45000) return
   lastWeakGpsAt = now
-  const meters = Math.round(accuracyM)
+  const feet = Math.max(1, Math.round(accuracyM * 3.280839895))
   speakDirection(
-    meters >= 80 ? 'GPS signal is weak' : `GPS accuracy about ${meters} meters`,
+    accuracyM >= 80 ? 'GPS signal is weak' : `GPS accuracy about ${feet} feet`,
     opts,
   )
 }
@@ -410,17 +419,14 @@ function lowerFirst(text: string) {
   return `${clean.charAt(0).toLowerCase()}${clean.slice(1)}`
 }
 
-/** “In 200 meters” — only when the leg is long enough to matter. */
+/** “In 500 feet” or “In 1.2 miles” — only when the leg is long enough to matter. */
 function approachingDistance(meters?: number | null) {
   if (meters == null || !Number.isFinite(meters) || meters < 120) return ''
-  if (meters < 1000) {
-    const rounded = Math.max(100, Math.round(meters / 50) * 50)
-    return `In ${rounded} meters`
-  }
   const miles = meters / 1609.344
-  if (miles < 10) {
-    const shown = miles < 1.5 ? miles.toFixed(1) : String(Math.round(miles * 2) / 2)
-    return `In ${shown} miles`
+  if (miles < 0.1) {
+    const feet = Math.max(50, Math.round((meters * 3.280839895) / 50) * 50)
+    return `In ${feet} feet`
   }
+  if (miles < 10) return `In ${miles.toFixed(1)} miles`
   return `In ${Math.round(miles)} miles`
 }
