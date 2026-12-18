@@ -73,7 +73,7 @@ struct FloorMap: Identifiable, Equatable {
     var points: [PlaceChoice]
 }
 
-struct TourStop: Identifiable, Equatable {
+struct GuidedStop: Identifiable, Equatable {
     var id: String
     var name: String
     var floorLabel: String
@@ -82,10 +82,10 @@ struct TourStop: Identifiable, Equatable {
     var dwellSec: Int
 }
 
-struct TourRun: Equatable {
+struct GuidedTour: Equatable {
     var id: String
     var status: String
-    var stops: [TourStop]
+    var stops: [GuidedStop]
     var completed: Int
     var pending: Int
     var skipped: Int
@@ -223,7 +223,7 @@ enum KeirosClient {
         return indoorLeg(object)
     }
 
-    static func startTour(token: String, body: [String: Any]) async throws -> (tour: TourRun, leg: IndoorLeg) {
+    static func startTour(token: String, body: [String: Any]) async throws -> (tour: GuidedTour, leg: IndoorLeg) {
         let object = try await send(
             url: AppConfig.apiBase.appendingPathComponent("api/v1/tours"),
             method: "POST",
@@ -236,7 +236,7 @@ enum KeirosClient {
         return (tour, indoorLeg(object))
     }
 
-    static func tourEvent(token: String, tourId: String, body: [String: Any]) async throws -> (tour: TourRun, leg: IndoorLeg?) {
+    static func tourEvent(token: String, tourId: String, body: [String: Any]) async throws -> (tour: GuidedTour, leg: IndoorLeg?) {
         let object = try await send(
             url: AppConfig.apiBase.appendingPathComponent("api/v1/tours/\(tourId)/event"),
             method: "POST",
@@ -434,12 +434,12 @@ enum KeirosClient {
         )
     }
 
-    private static func tourRun(_ row: [String: Any]?) -> TourRun? {
+    private static func tourRun(_ row: [String: Any]?) -> GuidedTour? {
         guard let row else { return nil }
         let id = JSONValue.string(row["id"])
         if id.isEmpty { return nil }
         let stops = (row["stops"] as? [[String: Any]] ?? []).map { stop in
-            TourStop(
+            GuidedStop(
                 id: JSONValue.string(stop["id"]),
                 name: JSONValue.string(stop["name"]),
                 floorLabel: JSONValue.string(stop["floorLabel"]),
@@ -448,7 +448,7 @@ enum KeirosClient {
                 dwellSec: Int(JSONValue.double(stop["dwellSec"]) ?? 0)
             )
         }
-        return TourRun(
+        return GuidedTour(
             id: id,
             status: JSONValue.string(row["status"]),
             stops: stops,

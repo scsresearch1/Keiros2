@@ -41,7 +41,7 @@ final class VisitStore: ObservableObject {
     @Published var needsConfirm = false
     @Published var arrived = false
     @Published var arrival: PlaceChoice?
-    @Published var tour: TourRun?
+    @Published var tour: GuidedTour?
     @Published var propertyNote = ""
     @Published var choosingPlace = false
     @Published var floorMaps: [FloorMap] = []
