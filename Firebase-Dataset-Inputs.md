@@ -303,8 +303,24 @@ All Mobile Access nav pages are interactive (codes / usage / downloads / session
 | label | Label | string | no | |
 | status | Status | enum | yes | Active \| Expired \| Revoked |
 | expiresAt | Expires | date \| null | no | |
+| apiKeyId | API key | ref | no | → api_keys. Created when the QR is generated. Secret is not stored on the code. |
+| apiClientId | API client | ref | no | → api_clients |
+| apiClientName | API client name | string | no | display cache |
+| keyPrefix | Key prefix | string | no | display cache |
+| keyLastFour | Key last four | string | no | display cache |
 
-Tour App validates via `POST /api/v1/access/validate` (API key + `maps:read`). Success returns complex metadata and increments `code_usage.scans`.
+The iPhone app does not send an API secret. `POST /api/v1/access/open` with `{ code }` or `{ propertyId }` checks this row and returns a short-lived token for that property’s key. Search uses `GET /api/v1/properties/search`. On-site detection uses `POST /api/v1/properties/nearby`.
+
+### Visitors · collection hint: `visitors`
+| key | label | type | req | notes |
+|-----|-------|------|-----|-------|
+| id | Visitor id | string | yes | UUID created on the iPhone and kept across launches |
+| name | Name | string | yes | also sent as `visitorLabel` on navigation sessions |
+| phone | Phone | string \| null | no | optional |
+| createdAt | Created | datetime | system | |
+| updatedAt | Updated | datetime | system | |
+
+Written by `POST /api/v1/visitors` from the iPhone app. The name shown in ERP Live Sessions is the session `visitorLabel`, same as the API Demo operator name.
 
 ### Code Usage · collection hint: `code_usage` (aggregated)
 | key | label | type | req | notes |
@@ -683,6 +699,7 @@ Visitor mobile tour flow. Mocked locally in v1; fields below are for future Fire
 
 ## Changelog
 
+- 2026-12-18 — iPhone Phase 1: property search, nearby, visitor profile, and QR open bound to the property API key.
 - 2026-12-08 — Analytics: Live Sessions lists each App/API visit. Path opens in a new tab with time at each stop, guided tour, and tenant visits. Property autocomplete. Sidebar Analytics reduced to Live Sessions.
 - 2026-09-13 — Tour App live dwell: `POST /api/v1/tracking/dwell` → `dwell_metrics` live fields; ERP time-on-site page auto-refresh.
 - 2026-09-13 — Tour App Web UI: consent, property code, map download, destination, tracking, door access, feedback fields.

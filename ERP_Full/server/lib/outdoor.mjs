@@ -1095,7 +1095,8 @@ export async function choosePointToPoint(origin, destination, opts = {}) {
     }
   }
 
-  const preferWalk = toDest <= WALK_FROM_HERE_M || opts.preferWalk === true
+  const preferWalk =
+    opts.forceDrive === true ? false : toDest <= WALK_FROM_HERE_M || opts.preferWalk === true
   if (preferWalk) {
     let walk = await fetchOsrm('foot', origin, destination, {
       phase: 'walk',

@@ -32,8 +32,12 @@ Default port: **8787** (Render injects `PORT` automatically).
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
 | GET | `/api/health` | no | Liveness (`dataMode`: firestore \| local-seed) |
+| GET | `/api/v1/properties/search?q=` | no | Find a complex by name or address |
+| POST | `/api/v1/properties/nearby` | no | Property whose mapped points are within 100 m |
+| POST | `/api/v1/visitors` | no | Save visitor id, name, and optional phone |
+| POST | `/api/v1/access/open` | no | QR code or property id → short-lived key for that property only |
 | GET | `/api/v1/hierarchy` | Bearer API key | Complex / building / floor / unit lists |
-| POST | `/api/v1/navigate` | Bearer API key | Outdoor (~20 mi) + indoor 3D payload + weather/traffic |
+| POST | `/api/v1/navigate` | Bearer API key | Outdoor route + indoor path + weather/traffic. `travelMode` is `walk` or `drive` |
 | POST | `/api/v1/access/validate` | Bearer API key | Tour App property code validation |
 | POST | `/api/v1/tracking/dwell` | Bearer API key | Live dwell heartbeats → `dwell_metrics` |
 
@@ -47,6 +51,7 @@ If Firestore returns **Quota exceeded** (or `FIRESTORE_LOCAL_FALLBACK=true`), th
 2. Clients send `Authorization: Bearer <full-key>`.
 3. Server matches `sha256(key) === keyHash` for Active keys.
 4. Legacy Active keys without `keyHash` still accept prefix + ≥8 char suffix (demo only).
+5. A property QR does not contain the secret. `POST /api/v1/access/open` finds the API key stored on that property code and returns a scan token. That token can only open the same property.
 
 ## Side effects (ERP visibility)
 

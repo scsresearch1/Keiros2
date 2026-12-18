@@ -20,6 +20,13 @@
 		A1000000000000000000000C /* OnboardingScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingScreens.swift; sourceTree = "<group>"; };
 		A1000000000000000000000D /* ExploreScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExploreScreens.swift; sourceTree = "<group>"; };
 		A1000000000000000000000E /* GuideScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuideScreens.swift; sourceTree = "<group>"; };
+		A1000000000000000000000F /* AppConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppConfig.swift; sourceTree = "<group>"; };
+		A10000000000000000000010 /* KeirosClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeirosClient.swift; sourceTree = "<group>"; };
+		A10000000000000000000011 /* VisitStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisitStore.swift; sourceTree = "<group>"; };
+		A10000000000000000000012 /* VisitScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisitScreens.swift; sourceTree = "<group>"; };
+		A10000000000000000000013 /* GoogleRouteMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleRouteMap.swift; sourceTree = "<group>"; };
+		A10000000000000000000014 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A10000000000000000000015 /* Secrets.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Secrets.xcconfig; path = Config/Secrets.xcconfig; sourceTree = "<group>"; };
 		A10000000000000000000005 /* KeirosTour.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = KeirosTour.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -37,6 +44,12 @@
 		B1000000000000000000000C /* OnboardingScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000000C /* OnboardingScreens.swift */; };
 		B1000000000000000000000D /* ExploreScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000000D /* ExploreScreens.swift */; };
 		B1000000000000000000000E /* GuideScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000000E /* GuideScreens.swift */; };
+		B1000000000000000000000F /* AppConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000000F /* AppConfig.swift */; };
+		B10000000000000000000010 /* KeirosClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000010 /* KeirosClient.swift */; };
+		B10000000000000000000011 /* VisitStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000011 /* VisitStore.swift */; };
+		B10000000000000000000012 /* VisitScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000012 /* VisitScreens.swift */; };
+		B10000000000000000000013 /* GoogleRouteMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000013 /* GoogleRouteMap.swift */; };
+		B10000000000000000000014 /* GoogleMaps in Frameworks */ = {isa = PBXBuildFile; productRef = P10000000000000000000002 /* GoogleMaps */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -44,6 +57,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B10000000000000000000014 /* GoogleMaps in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -54,6 +68,7 @@
 			isa = PBXGroup;
 			children = (
 				C10000000000000000000002 /* KeirosTour */,
+				A10000000000000000000015 /* Secrets.xcconfig */,
 				C10000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -72,6 +87,12 @@
 				A1000000000000000000000C /* OnboardingScreens.swift */,
 				A1000000000000000000000D /* ExploreScreens.swift */,
 				A1000000000000000000000E /* GuideScreens.swift */,
+				A1000000000000000000000F /* AppConfig.swift */,
+				A10000000000000000000010 /* KeirosClient.swift */,
+				A10000000000000000000011 /* VisitStore.swift */,
+				A10000000000000000000012 /* VisitScreens.swift */,
+				A10000000000000000000013 /* GoogleRouteMap.swift */,
+				A10000000000000000000014 /* Info.plist */,
 				A10000000000000000000003 /* Assets.xcassets */,
 				A10000000000000000000004 /* PrivacyInfo.xcprivacy */,
 			);
@@ -102,6 +123,9 @@
 			dependencies = (
 			);
 			name = KeirosTour;
+			packageProductDependencies = (
+				P10000000000000000000002 /* GoogleMaps */,
+			);
 			productName = KeirosTour;
 			productReference = A10000000000000000000005 /* KeirosTour.app */;
 			productType = "com.apple.product-type.application";
@@ -129,6 +153,9 @@
 				Base,
 			);
 			mainGroup = C10000000000000000000001;
+			packageReferences = (
+				P10000000000000000000001 /* XCRemoteSwiftPackageReference "ios-maps-sdk" */,
+			);
 			productRefGroup = C10000000000000000000003 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -166,6 +193,11 @@
 				B1000000000000000000000C /* OnboardingScreens.swift in Sources */,
 				B1000000000000000000000D /* ExploreScreens.swift in Sources */,
 				B1000000000000000000000E /* GuideScreens.swift in Sources */,
+				B1000000000000000000000F /* AppConfig.swift in Sources */,
+				B10000000000000000000010 /* KeirosClient.swift in Sources */,
+				B10000000000000000000011 /* VisitStore.swift in Sources */,
+				B10000000000000000000012 /* VisitScreens.swift in Sources */,
+				B10000000000000000000013 /* GoogleRouteMap.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -174,6 +206,7 @@
 /* Begin XCBuildConfiguration section */
 		E10000000000000000000001 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000015 /* Secrets.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -182,9 +215,10 @@
 				CURRENT_PROJECT_VERSION = 12;
 				DEVELOPMENT_TEAM = FFAHH2T8PN;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = KeirosTour/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = KeirosTour;
-				INFOPLIST_KEY_NSCameraUsageDescription = "KeirosTour uses the camera to scan the property QR code.";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "KeirosTour uses your location to guide you to the property and show where you are inside the building.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Keiros uses the camera only when you scan a property QR code.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Keiros uses your location to find the property and guide you there.";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -207,6 +241,7 @@
 		};
 		E10000000000000000000002 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000015 /* Secrets.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
@@ -215,9 +250,10 @@
 				CURRENT_PROJECT_VERSION = 12;
 				DEVELOPMENT_TEAM = FFAHH2T8PN;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = KeirosTour/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = KeirosTour;
-				INFOPLIST_KEY_NSCameraUsageDescription = "KeirosTour uses the camera to scan the property QR code.";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "KeirosTour uses your location to guide you to the property and show where you are inside the building.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Keiros uses the camera only when you scan a property QR code.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Keiros uses your location to find the property and guide you there.";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -297,6 +333,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		P10000000000000000000001 /* XCRemoteSwiftPackageReference "ios-maps-sdk" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/googlemaps/ios-maps-sdk";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 9.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		P10000000000000000000002 /* GoogleMaps */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = P10000000000000000000001 /* XCRemoteSwiftPackageReference "ios-maps-sdk" */;
+			productName = GoogleMaps;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = D10000000000000000000002 /* Project object */;
 }

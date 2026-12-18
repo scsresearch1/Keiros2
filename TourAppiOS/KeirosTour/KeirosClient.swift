@@ -1,0 +1,280 @@
+import CoreLocation
+import Foundation
+
+enum ApiError: LocalizedError {
+    case message(String)
+    var errorDescription: String? {
+        if case .message(let text) = self { return text }
+        return nil
+    }
+}
+
+enum JSONValue {
+    static func object(from data: Data) throws -> [String: Any] {
+        let parsed = try JSONSerialization.jsonObject(with: data)
+        guard let object = parsed as? [String: Any] else {
+            throw ApiError.message("The server sent an unexpected response.")
+        }
+        return object
+    }
+
+    static func string(_ value: Any?) -> String {
+        if let text = value as? String { return text }
+        if let number = value as? NSNumber { return number.stringValue }
+        return ""
+    }
+
+    static func double(_ value: Any?) -> Double? {
+        if let number = value as? NSNumber { return number.doubleValue }
+        if let text = value as? String { return Double(text) }
+        return nil
+    }
+}
+
+struct PropertyHit: Identifiable, Equatable, Codable {
+    var propertyId: String
+    var name: String
+    var address: String
+    var city: String
+    var code: String
+    var distanceM: Int?
+
+    var id: String { propertyId }
+
+    var placeLine: String {
+        let line = [address, city].filter { !$0.isEmpty }.joined(separator: ", ")
+        return line.isEmpty ? "Mapped property" : line
+    }
+}
+
+struct PlaceChoice: Identifiable, Equatable {
+    var id: String
+    var name: String
+    var detail: String
+    var latitude: Double = 0
+    var longitude: Double = 0
+}
+
+struct NavStep: Identifiable, Equatable {
+    var id: String
+    var phase: String
+    var instruction: String
+    var latitude: Double
+    var longitude: Double
+    var distanceM: Double
+    var stopId: String
+    var floorLabel: String
+}
+
+struct NavPlan: Equatable {
+    var sessionId: String
+    var distanceMiles: Double
+    var durationMinutes: Double
+    var traffic: String
+    var weather: String
+    var temperatureF: Double?
+    var path: [CLLocationCoordinate2D]
+    var steps: [NavStep]
+    var entrance: CLLocationCoordinate2D?
+    var destinationName: String
+    var destination: CLLocationCoordinate2D
+
+    static func == (lhs: NavPlan, rhs: NavPlan) -> Bool { lhs.sessionId == rhs.sessionId }
+}
+
+enum KeirosClient {
+    static func search(_ query: String) async throws -> [PropertyHit] {
+        var parts = URLComponents(url: AppConfig.apiBase.appendingPathComponent("api/v1/properties/search"), resolvingAgainstBaseURL: false)!
+        parts.queryItems = [URLQueryItem(name: "q", value: query)]
+        let object = try await send(url: parts.url!, method: "GET", body: nil, token: nil)
+        return (object["results"] as? [[String: Any]] ?? []).compactMap(propertyHit)
+    }
+
+    static func nearby(latitude: Double, longitude: Double) async throws -> PropertyHit? {
+        let object = try await send(
+            url: AppConfig.apiBase.appendingPathComponent("api/v1/properties/nearby"),
+            method: "POST",
+            body: ["latitude": latitude, "longitude": longitude],
+            token: nil
+        )
+        guard let match = object["match"] as? [String: Any] else { return nil }
+        return propertyHit(match)
+    }
+
+    static func saveVisitor(id: String, name: String, phone: String) async throws {
+        _ = try await send(
+            url: AppConfig.apiBase.appendingPathComponent("api/v1/visitors"),
+            method: "POST",
+            body: ["id": id, "name": name, "phone": phone],
+            token: nil
+        )
+    }
+
+    static func open(code: String, propertyId: String) async throws -> (token: String, property: PropertyHit) {
+        var body: [String: Any] = [:]
+        if !code.isEmpty { body["code"] = code }
+        if !propertyId.isEmpty { body["propertyId"] = propertyId }
+        let object = try await send(
+            url: AppConfig.apiBase.appendingPathComponent("api/v1/access/open"),
+            method: "POST",
+            body: body,
+            token: nil
+        )
+        let token = JSONValue.string(object["apiKey"])
+        guard !token.isEmpty, let property = (object["property"] as? [String: Any]).flatMap(propertyHit) else {
+            throw ApiError.message("This property could not be opened.")
+        }
+        return (token, property)
+    }
+
+    static func hierarchy(token: String) async throws -> (buildings: [PlaceChoice], floors: [PlaceChoice], units: [PlaceChoice]) {
+        let object = try await send(
+            url: AppConfig.apiBase.appendingPathComponent("api/v1/hierarchy"),
+            method: "GET",
+            body: nil,
+            token: token
+        )
+        let buildings = (object["buildings"] as? [[String: Any]] ?? []).map { row in
+            PlaceChoice(id: JSONValue.string(row["id"]), name: JSONValue.string(row["name"]), detail: JSONValue.string(row["complexId"]))
+        }.filter { !$0.id.isEmpty }
+        let floors = (object["floors"] as? [[String: Any]] ?? []).map { row in
+            PlaceChoice(
+                id: JSONValue.string(row["id"]),
+                name: JSONValue.string(row["label"]),
+                detail: JSONValue.string(row["buildingId"])
+            )
+        }.filter { !$0.id.isEmpty }
+        let units = (object["units"] as? [[String: Any]] ?? []).map { row in
+            PlaceChoice(
+                id: JSONValue.string(row["id"]),
+                name: JSONValue.string(row["name"]),
+                detail: JSONValue.string(row["floorId"]),
+                latitude: JSONValue.double(row["latitude"]) ?? 0,
+                longitude: JSONValue.double(row["longitude"]) ?? 0
+            )
+        }.filter { !$0.id.isEmpty }
+        return (buildings, floors, units)
+    }
+
+    static func navigate(token: String, body: [String: Any]) async throws -> NavPlan {
+        let object = try await send(
+            url: AppConfig.apiBase.appendingPathComponent("api/v1/navigate"),
+            method: "POST",
+            body: body,
+            token: token
+        )
+        return try navPlan(object)
+    }
+
+    static func complete(token: String, sessionId: String, event: String, visitor: String) async {
+        guard !sessionId.isEmpty else { return }
+        _ = try? await send(
+            url: AppConfig.apiBase.appendingPathComponent("api/v1/navigate/\(sessionId)/complete"),
+            method: "POST",
+            body: ["event": event, "visitorLabel": visitor],
+            token: token
+        )
+    }
+
+    static func progress(token: String, sessionId: String, pointId: String, indoorIndex: Int, visitor: String) async {
+        guard !sessionId.isEmpty else { return }
+        _ = try? await send(
+            url: AppConfig.apiBase.appendingPathComponent("api/v1/navigate/\(sessionId)/progress"),
+            method: "POST",
+            body: ["pointId": pointId, "indoorIndex": indoorIndex, "visitorLabel": visitor],
+            token: token
+        )
+    }
+
+    static func dwell(token: String, body: [String: Any]) async {
+        _ = try? await send(
+            url: AppConfig.apiBase.appendingPathComponent("api/v1/tracking/dwell"),
+            method: "POST",
+            body: body,
+            token: token
+        )
+    }
+
+    private static func propertyHit(_ row: [String: Any]) -> PropertyHit? {
+        let id = JSONValue.string(row["propertyId"])
+        if id.isEmpty { return nil }
+        return PropertyHit(
+            propertyId: id,
+            name: JSONValue.string(row["name"]),
+            address: JSONValue.string(row["address"]),
+            city: JSONValue.string(row["city"]),
+            code: JSONValue.string(row["code"]),
+            distanceM: JSONValue.double(row["distanceM"]).map { Int($0.rounded()) }
+        )
+    }
+
+    private static func navPlan(_ object: [String: Any]) throws -> NavPlan {
+        let outdoor = object["outdoor"] as? [String: Any] ?? [:]
+        let weather = object["weather"] as? [String: Any] ?? [:]
+        let traffic = outdoor["traffic"] as? [String: Any] ?? [:]
+        let destination = object["destination"] as? [String: Any] ?? [:]
+        let entrance = object["entrance"] as? [String: Any] ?? outdoor["entrance"] as? [String: Any] ?? [:]
+        let journey = object["journey"] as? [String: Any] ?? [:]
+        let steps = (journey["steps"] as? [[String: Any]] ?? []).enumerated().map { index, row in
+            NavStep(
+                id: JSONValue.string(row["id"]).isEmpty ? "step-\(index)" : JSONValue.string(row["id"]),
+                phase: JSONValue.string(row["phase"]),
+                instruction: JSONValue.string(row["instruction"]),
+                latitude: JSONValue.double(row["latitude"]) ?? 0,
+                longitude: JSONValue.double(row["longitude"]) ?? 0,
+                distanceM: JSONValue.double(row["distanceM"]) ?? 0,
+                stopId: JSONValue.string(row["stopId"]),
+                floorLabel: JSONValue.string(row["floorLabel"])
+            )
+        }
+        let destLat = JSONValue.double(destination["latitude"]) ?? 0
+        let destLng = JSONValue.double(destination["longitude"]) ?? 0
+        let path = coordinates(from: outdoor["geometry"])
+        let entranceLat = JSONValue.double(entrance["latitude"])
+        let entranceLng = JSONValue.double(entrance["longitude"])
+        return NavPlan(
+            sessionId: JSONValue.string(object["sessionId"]),
+            distanceMiles: JSONValue.double(outdoor["distanceMiles"]) ?? 0,
+            durationMinutes: JSONValue.double(outdoor["durationMinutes"]) ?? 0,
+            traffic: JSONValue.string(traffic["level"]).isEmpty ? "Unknown" : JSONValue.string(traffic["level"]),
+            weather: JSONValue.string(weather["summary"]),
+            temperatureF: JSONValue.double(weather["temperatureF"]),
+            path: path.isEmpty ? [CLLocationCoordinate2D(latitude: destLat, longitude: destLng)] : path,
+            steps: steps,
+            entrance: (entranceLat != nil && entranceLng != nil) ? CLLocationCoordinate2D(latitude: entranceLat!, longitude: entranceLng!) : nil,
+            destinationName: JSONValue.string(destination["label"]),
+            destination: CLLocationCoordinate2D(latitude: destLat, longitude: destLng)
+        )
+    }
+
+    private static func coordinates(from geometry: Any?) -> [CLLocationCoordinate2D] {
+        let container = geometry as? [String: Any]
+        let pairs = container?["coordinates"] as? [[Any]] ?? geometry as? [[Any]] ?? []
+        return pairs.compactMap { pair in
+            guard pair.count >= 2, let lng = JSONValue.double(pair[0]), let lat = JSONValue.double(pair[1]) else { return nil }
+            if abs(lat) > 90 || abs(lng) > 180 { return nil }
+            return CLLocationCoordinate2D(latitude: lat, longitude: lng)
+        }
+    }
+
+    private static func send(url: URL, method: String, body: [String: Any]?, token: String?) async throws -> [String: Any] {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = 35
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let token, !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let object = (try? JSONValue.object(from: data)) ?? [:]
+        if !(200...299).contains(status) {
+            let message = JSONValue.string(object["error"])
+            throw ApiError.message(message.isEmpty ? "Request failed (\(status))." : message)
+        }
+        return object
+    }
+}

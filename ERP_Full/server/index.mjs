@@ -266,6 +266,42 @@ function normalizeAccessCode(raw) {
     .replace(/\s+/g, '-')
 }
 
+function cleanPhone(value) {
+  if (typeof value !== 'string') return ''
+  return value.replace(/[^\d+().\-\s]/g, '').replace(/\s+/g, ' ').trim().slice(0, 24)
+}
+
+/** A QR scan token may only open the property stored on that code. */
+function propertyAllowed(auth, ids) {
+  if (!auth?.propertyId) return true
+  const allowed = String(auth.propertyId)
+  return ids.filter((id) => id != null && String(id).length > 0).some((id) => String(id) === allowed)
+}
+
+function codeIsActive(row, now = Date.now()) {
+  const status = String(row?.status || '')
+  if (!row || status === 'Revoked' || status === 'Expired' || (status && status !== 'Active')) return false
+  if (row.expiresAt) {
+    const exp = new Date(`${row.expiresAt}T23:59:59`)
+    if (!Number.isNaN(exp.getTime()) && exp.getTime() < now) return false
+  }
+  return Boolean(row.apiKeyId)
+}
+
+function propertyCard(code, complex, building) {
+  const name = complex?.name || building?.name || code.propertyName || 'Property'
+  const address = complex?.address || building?.address || ''
+  const city = complex?.city || building?.city || ''
+  return {
+    propertyId: code.propertyId,
+    name,
+    address,
+    city,
+    code: code.code,
+    label: code.label || null,
+  }
+}
+
 async function resolveAccessCode(raw) {
   const code = normalizeAccessCode(raw)
   if (!code) {
@@ -318,6 +354,26 @@ async function resolveAccessCode(raw) {
     complexes.find((c) => c.name === row.propertyName) ||
     null
   return { row, complex, code }
+}
+
+/** Scan sends a code. Search and recents send the property id of an active code. */
+async function resolveAccessTarget(body) {
+  const rawCode = body?.code
+  if (rawCode && String(rawCode).trim()) return resolveAccessCode(rawCode)
+  const propertyId = String(body?.propertyId || '').trim()
+  if (!propertyId) {
+    const err = new Error('Property code is required')
+    err.status = 400
+    throw err
+  }
+  const codes = await loadCollection('property_codes')
+  const row = codes.find((item) => item.propertyId === propertyId && codeIsActive(item))
+  if (!row) {
+    const err = new Error('This property has no active access code')
+    err.status = 404
+    throw err
+  }
+  return resolveAccessCode(row.code)
 }
 
 async function bumpCodeUsage(row) {
@@ -388,7 +444,7 @@ app.post('/api/v1/access/validate', (req, res) =>
 
 /**
  * iOS / Tour App scan bootstrap. No API key required — the property QR is the credential.
- * Body: { code: string }
+ * Body: { code?: string, propertyId?: string }
  * Returns a short-lived scan token bound to the API key assigned on the property code.
  */
 app.post('/api/v1/access/open', async (req, res) => {
@@ -396,7 +452,7 @@ app.post('/api/v1/access/open', async (req, res) => {
   const rid = requestId()
   res.setHeader('X-Request-Id', rid)
   try {
-    const { row, complex } = await resolveAccessCode(req.body?.code)
+    const { row, complex } = await resolveAccessTarget(req.body || {})
     if (!row.apiKeyId) {
       const err = new Error('This property code has no API key. Assign one in Property Codes.')
       err.status = 403
@@ -449,14 +505,129 @@ app.post('/api/v1/access/open', async (req, res) => {
   }
 })
 
+app.get('/api/v1/properties/search', async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim().toLowerCase()
+    if (q.length < 2) return res.json({ results: [] })
+    const [codes, complexes, buildings] = await Promise.all([
+      loadCollection('property_codes'),
+      loadCollection('complexes'),
+      loadCollection('buildings'),
+    ])
+    const seen = new Set()
+    const results = []
+    for (const code of codes) {
+      if (!codeIsActive(code) || seen.has(code.propertyId)) continue
+      const complex = complexes.find((row) => row.id === code.propertyId) || null
+      const building = buildings.find((row) => row.id === code.propertyId) || null
+      const card = propertyCard(code, complex, building)
+      const hay = `${card.name} ${card.address} ${card.city} ${code.propertyName || ''}`.toLowerCase()
+      if (!hay.includes(q)) continue
+      seen.add(code.propertyId)
+      results.push(card)
+      if (results.length >= 12) break
+    }
+    return res.json({ results })
+  } catch (err) {
+    const status = Number(err?.status) || 500
+    return res.status(status).json({ error: err instanceof Error ? err.message : String(err) })
+  }
+})
+
+app.post('/api/v1/properties/nearby', async (req, res) => {
+  try {
+    const lat = Number(req.body?.latitude)
+    const lng = Number(req.body?.longitude)
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+      return res.status(400).json({ error: 'latitude and longitude are required' })
+    }
+    const [codes, complexes, buildings, locations] = await Promise.all([
+      loadCollection('property_codes'),
+      loadCollection('complexes'),
+      loadCollection('buildings'),
+      loadCollection('locations'),
+    ])
+    const here = { latitude: lat, longitude: lng }
+    let best = null
+    const seen = new Set()
+    for (const code of codes) {
+      if (!codeIsActive(code) || seen.has(code.propertyId)) continue
+      seen.add(code.propertyId)
+      let nearest = Infinity
+      for (const loc of locations) {
+        const locLat = Number(loc.latitude)
+        const locLng = Number(loc.longitude)
+        if (!Number.isFinite(locLat) || !Number.isFinite(locLng) || (locLat === 0 && locLng === 0)) continue
+        const onProperty =
+          loc.complexId === code.propertyId ||
+          loc.propertyId === code.propertyId ||
+          loc.buildingId === code.propertyId
+        if (!onProperty) continue
+        const meters = milesBetween(here, { latitude: locLat, longitude: locLng }) * 1609.344
+        if (meters < nearest) nearest = meters
+      }
+      if (nearest <= 100 && (!best || nearest < best.distanceM)) {
+        const complex = complexes.find((row) => row.id === code.propertyId) || null
+        const building = buildings.find((row) => row.id === code.propertyId) || null
+        best = { ...propertyCard(code, complex, building), distanceM: Math.round(nearest) }
+      }
+    }
+    return res.json({ match: best })
+  } catch (err) {
+    const status = Number(err?.status) || 500
+    return res.status(status).json({ error: err instanceof Error ? err.message : String(err) })
+  }
+})
+
+app.post('/api/v1/visitors', async (req, res) => {
+  try {
+    const id = String(req.body?.id || '').trim()
+    const name = cleanVisitorLabel(req.body?.name)
+    const phone = cleanPhone(req.body?.phone)
+    if (!/^[A-Za-z0-9-]{8,64}$/.test(id)) {
+      return res.status(400).json({ error: 'A visitor id is required' })
+    }
+    if (!name) return res.status(400).json({ error: 'Name is required' })
+    const existing = await loadDoc('visitors', id)
+    const now = stamp()
+    const row = {
+      id,
+      name,
+      phone: phone || null,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    }
+    await upsert('visitors', id, row)
+    return res.json({ ok: true, visitor: { id, name, phone: row.phone } })
+  } catch (err) {
+    const status = Number(err?.status) || 500
+    return res.status(status).json({ error: err instanceof Error ? err.message : String(err) })
+  }
+})
+
 app.get('/api/v1/hierarchy', (req, res) =>
-  withAuth(req, res, 'maps:read', async () => {
-    const [complexes, buildings, floors, locations] = await Promise.all([
+  withAuth(req, res, 'maps:read', async (auth) => {
+    let [complexes, buildings, floors, locations] = await Promise.all([
       loadCollection('complexes'),
       loadCollection('buildings'),
       loadCollection('floors'),
       loadCollection('locations'),
     ])
+
+    if (auth.propertyId) {
+      const pid = String(auth.propertyId)
+      complexes = complexes.filter((row) => row.id === pid)
+      buildings = buildings.filter((row) => row.complexId === pid || row.id === pid)
+      const buildingIds = new Set(buildings.map((row) => row.id))
+      floors = floors.filter((row) => row.complexId === pid || buildingIds.has(row.buildingId))
+      locations = locations.filter(
+        (row) =>
+          row.complexId === pid ||
+          row.propertyId === pid ||
+          buildingIds.has(row.buildingId) ||
+          row.buildingId === pid,
+      )
+    }
 
     // Include every location with coordinates so the nav demo can reach the full DB.
     // Prefer mapped units first; still expose drafts so nothing looks "missing".
@@ -615,6 +786,21 @@ app.post('/api/v1/navigate', (req, res) =>
     if (complexId && building.complexId && building.complexId !== complexId) {
       const err = new Error('Building does not belong to the selected complex')
       err.status = 400
+      throw err
+    }
+    if (
+      !propertyAllowed(auth, [
+        building.complexId,
+        building.id,
+        floor.complexId,
+        floor.buildingId,
+        unit.complexId,
+        unit.propertyId,
+        unit.buildingId,
+      ])
+    ) {
+      const err = new Error('This access key is for a different property')
+      err.status = 403
       throw err
     }
 
@@ -830,9 +1016,12 @@ app.post('/api/v1/navigate', (req, res) =>
               ? `Drive to ${dbParking.label} (database parking). Walk pathways to entrance, then indoors.`
               : 'Drive ends at parking. Walk from parking to entrance, then continue indoors.'
     } else {
+      const travelMode = String(req.body?.travelMode || '').toLowerCase()
       const arrival = await choosePointToPoint(outdoorStart, routeTarget, {
         destLabel: unit.name || entrancePoint.name,
         continueInside: indoorContinues,
+        preferWalk: travelMode === 'walk',
+        forceDrive: travelMode === 'drive',
       })
       parking = arrival.parking
       drive = arrival.drive
@@ -1290,6 +1479,11 @@ app.post('/api/v1/tracking/dwell', (req, res) =>
 
     const propertyId =
       String(body.propertyId || loc?.propertyId || complex?.id || building?.id || 'unknown')
+    if (auth.propertyId && !propertyAllowed(auth, [propertyId, loc?.complexId, loc?.buildingId, building?.complexId, building?.id])) {
+      const err = new Error('This access key is for a different property')
+      err.status = 403
+      throw err
+    }
     const propertyName =
       String(
         body.propertyName ||

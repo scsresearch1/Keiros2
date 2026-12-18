@@ -85,6 +85,7 @@ export async function authenticateApiKey(rawKey) {
       scopes: String(match.scopes ?? ''),
       authMode: 'property-scan',
       propertyCodeId: codeRow.id,
+      propertyId: codeRow.propertyId || null,
     }
   }
 

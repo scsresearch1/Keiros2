@@ -5,6 +5,7 @@ node_modules/
 .env
 .env.local
 .env.*.local
+TourAppiOS/Config/Secrets.xcconfig
 *.local
 secrets/
 *.p8
