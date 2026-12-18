@@ -104,6 +104,10 @@ export type Complex = {
   floors: number
   readiness: number
   address?: string
+  details?: string
+  instructions?: string
+  amenities?: string
+  photoUrl?: string
 }
 
 /** @deprecated Prefer SiteProperty for ops joins; kept for dashboard readiness charts. */
@@ -195,6 +199,13 @@ export type MapLocation = {
   latitude: number
   longitude: number
   elevation: number
+  details?: string
+  photoUrl?: string
+  floorPlanUrl?: string
+  amenities?: string
+  instructions?: string
+  accessible?: boolean
+  available?: boolean
 }
 
 /** @deprecated Prefer MapLocation */
@@ -355,6 +366,7 @@ export type DwellMetric = {
   source?: string
   lastSessionId?: string | null
   lastEvent?: string
+  scope?: 'unit' | 'floor' | 'building' | 'zone'
 }
 
 export type Tour = {
@@ -365,6 +377,7 @@ export type Tour = {
   starts: number
   completions: number
   avgSteps: number
+  lastCompletedAt?: string
 }
 
 export type TenantActivity = {

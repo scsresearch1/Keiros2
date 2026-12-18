@@ -53,6 +53,51 @@ struct PlaceChoice: Identifiable, Equatable {
     var detail: String
     var latitude: Double = 0
     var longitude: Double = 0
+    var kind: String = ""
+    var floorLabel: String = ""
+    var buildingName: String = ""
+    var details: String = ""
+    var photoUrl: String = ""
+    var floorPlanUrl: String = ""
+    var amenities: String = ""
+    var instructions: String = ""
+    var accessible: Bool = false
+    var available: Bool = true
+}
+
+struct FloorMap: Identifiable, Equatable {
+    var id: String
+    var label: String
+    var buildingName: String
+    var floorPlanUrl: String
+    var points: [PlaceChoice]
+}
+
+struct TourStop: Identifiable, Equatable {
+    var id: String
+    var name: String
+    var floorLabel: String
+    var buildingName: String
+    var status: String
+    var dwellSec: Int
+}
+
+struct TourRun: Equatable {
+    var id: String
+    var status: String
+    var stops: [TourStop]
+    var completed: Int
+    var pending: Int
+    var skipped: Int
+}
+
+struct IndoorLeg {
+    var steps: [NavStep]
+    var floors: [FloorMap]
+    var place: PlaceChoice?
+    var askConfirm: Bool
+    var sessionId: String
+    var propertyNote: String
 }
 
 struct NavStep: Identifiable, Equatable {
@@ -64,6 +109,7 @@ struct NavStep: Identifiable, Equatable {
     var distanceM: Double
     var stopId: String
     var floorLabel: String
+    var floorId: String = ""
 }
 
 struct NavPlan: Equatable {
@@ -156,6 +202,54 @@ enum KeirosClient {
         return (buildings, floors, units)
     }
 
+    static func places(token: String) async throws -> (places: [PlaceChoice], note: String) {
+        let object = try await send(
+            url: AppConfig.apiBase.appendingPathComponent("api/v1/places"),
+            method: "GET",
+            body: nil,
+            token: token
+        )
+        let rows = (object["places"] as? [[String: Any]] ?? []).map(placeChoice).filter { !$0.id.isEmpty }
+        return (rows, propertyNote(object["property"] as? [String: Any]))
+    }
+
+    static func indoorRoute(token: String, body: [String: Any]) async throws -> IndoorLeg {
+        let object = try await send(
+            url: AppConfig.apiBase.appendingPathComponent("api/v1/indoor/route"),
+            method: "POST",
+            body: body,
+            token: token
+        )
+        return indoorLeg(object)
+    }
+
+    static func startTour(token: String, body: [String: Any]) async throws -> (tour: TourRun, leg: IndoorLeg) {
+        let object = try await send(
+            url: AppConfig.apiBase.appendingPathComponent("api/v1/tours"),
+            method: "POST",
+            body: body,
+            token: token
+        )
+        guard let tour = tourRun(object["tour"] as? [String: Any]) else {
+            throw ApiError.message("The tour could not be started.")
+        }
+        return (tour, indoorLeg(object))
+    }
+
+    static func tourEvent(token: String, tourId: String, body: [String: Any]) async throws -> (tour: TourRun, leg: IndoorLeg?) {
+        let object = try await send(
+            url: AppConfig.apiBase.appendingPathComponent("api/v1/tours/\(tourId)/event"),
+            method: "POST",
+            body: body,
+            token: token
+        )
+        guard let tour = tourRun(object["tour"] as? [String: Any]) else {
+            throw ApiError.message("The tour could not be updated.")
+        }
+        let leg = object["leg"] as? [String: Any]
+        return (tour, leg == nil ? nil : indoorLeg(leg!))
+    }
+
     static func navigate(token: String, body: [String: Any]) async throws -> NavPlan {
         let object = try await send(
             url: AppConfig.apiBase.appendingPathComponent("api/v1/navigate"),
@@ -224,7 +318,8 @@ enum KeirosClient {
                 longitude: JSONValue.double(row["longitude"]) ?? 0,
                 distanceM: JSONValue.double(row["distanceM"]) ?? 0,
                 stopId: JSONValue.string(row["stopId"]),
-                floorLabel: JSONValue.string(row["floorLabel"])
+                floorLabel: JSONValue.string(row["floorLabel"]),
+                floorId: JSONValue.string(row["floorId"])
             )
         }
         let destLat = JSONValue.double(destination["latitude"]) ?? 0
@@ -276,5 +371,90 @@ enum KeirosClient {
             throw ApiError.message(message.isEmpty ? "Request failed (\(status))." : message)
         }
         return object
+    }
+
+    private static func placeChoice(_ row: [String: Any]) -> PlaceChoice {
+        PlaceChoice(
+            id: JSONValue.string(row["id"]),
+            name: JSONValue.string(row["name"]),
+            detail: JSONValue.string(row["floorId"]),
+            latitude: JSONValue.double(row["latitude"]) ?? 0,
+            longitude: JSONValue.double(row["longitude"]) ?? 0,
+            kind: JSONValue.string(row["type"]),
+            floorLabel: JSONValue.string(row["floorLabel"]),
+            buildingName: JSONValue.string(row["buildingName"]),
+            details: JSONValue.string(row["details"]),
+            photoUrl: JSONValue.string(row["photoUrl"]),
+            floorPlanUrl: JSONValue.string(row["floorPlanUrl"]),
+            amenities: JSONValue.string(row["amenities"]),
+            instructions: JSONValue.string(row["instructions"]),
+            accessible: row["accessible"] as? Bool ?? false,
+            available: row["available"] as? Bool ?? true
+        )
+    }
+
+    private static func propertyNote(_ row: [String: Any]?) -> String {
+        guard let row else { return "" }
+        return [JSONValue.string(row["instructions"]), JSONValue.string(row["amenities"]), JSONValue.string(row["details"])]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+    }
+
+    private static func indoorLeg(_ object: [String: Any]) -> IndoorLeg {
+        let steps = (object["steps"] as? [[String: Any]] ?? []).enumerated().map { index, row in
+            NavStep(
+                id: JSONValue.string(row["id"]).isEmpty ? "in-\(index)" : JSONValue.string(row["id"]),
+                phase: "indoor",
+                instruction: JSONValue.string(row["instruction"]),
+                latitude: JSONValue.double(row["latitude"]) ?? 0,
+                longitude: JSONValue.double(row["longitude"]) ?? 0,
+                distanceM: JSONValue.double(row["distanceM"]) ?? 0,
+                stopId: JSONValue.string(row["stopId"]),
+                floorLabel: JSONValue.string(row["floorLabel"]),
+                floorId: JSONValue.string(row["floorId"])
+            )
+        }
+        let floors = (object["floors"] as? [[String: Any]] ?? []).map { row in
+            FloorMap(
+                id: JSONValue.string(row["id"]),
+                label: JSONValue.string(row["label"]),
+                buildingName: JSONValue.string(row["buildingName"]),
+                floorPlanUrl: JSONValue.string(row["floorPlanUrl"]),
+                points: (row["points"] as? [[String: Any]] ?? []).map(placeChoice)
+            )
+        }
+        let destination = (object["destination"] as? [String: Any]).map(placeChoice)
+        return IndoorLeg(
+            steps: steps,
+            floors: floors,
+            place: destination,
+            askConfirm: object["askConfirm"] as? Bool ?? false,
+            sessionId: JSONValue.string(object["sessionId"]),
+            propertyNote: propertyNote(object["property"] as? [String: Any])
+        )
+    }
+
+    private static func tourRun(_ row: [String: Any]?) -> TourRun? {
+        guard let row else { return nil }
+        let id = JSONValue.string(row["id"])
+        if id.isEmpty { return nil }
+        let stops = (row["stops"] as? [[String: Any]] ?? []).map { stop in
+            TourStop(
+                id: JSONValue.string(stop["id"]),
+                name: JSONValue.string(stop["name"]),
+                floorLabel: JSONValue.string(stop["floorLabel"]),
+                buildingName: JSONValue.string(stop["buildingName"]),
+                status: JSONValue.string(stop["status"]),
+                dwellSec: Int(JSONValue.double(stop["dwellSec"]) ?? 0)
+            )
+        }
+        return TourRun(
+            id: id,
+            status: JSONValue.string(row["status"]),
+            stops: stops,
+            completed: Int(JSONValue.double(row["completed"]) ?? 0),
+            pending: Int(JSONValue.double(row["pending"]) ?? 0),
+            skipped: Int(JSONValue.double(row["skipped"]) ?? 0)
+        )
     }
 }

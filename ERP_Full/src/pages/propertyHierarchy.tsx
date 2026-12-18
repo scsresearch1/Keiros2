@@ -168,6 +168,10 @@ export function ComplexesPage({ onNavigate }: PageProps) {
   const [name, setName] = useState('')
   const [city, setCity] = useState('')
   const [address, setAddress] = useState('')
+  const [details, setDetails] = useState('')
+  const [instructions, setInstructions] = useState('')
+  const [amenities, setAmenities] = useState('')
+  const [photoUrl, setPhotoUrl] = useState('')
   const [organizationName, setOrganizationName] = useState('')
   const [status, setStatus] = useState<ComplexStatus>('Draft')
 
@@ -184,6 +188,10 @@ export function ComplexesPage({ onNavigate }: PageProps) {
     setName('')
     setCity('')
     setAddress('')
+    setDetails('')
+    setInstructions('')
+    setAmenities('')
+    setPhotoUrl('')
     setOrganizationName('')
     setStatus('Draft')
   }
@@ -198,6 +206,10 @@ export function ComplexesPage({ onNavigate }: PageProps) {
     setName(selected.name)
     setCity(selected.city)
     setAddress(selected.address ?? '')
+    setDetails(selected.details ?? '')
+    setInstructions(selected.instructions ?? '')
+    setAmenities(selected.amenities ?? '')
+    setPhotoUrl(selected.photoUrl ?? '')
     setOrganizationName(selected.organizationName)
     setStatus(selected.status)
     setModal('edit')
@@ -232,6 +244,10 @@ export function ComplexesPage({ onNavigate }: PageProps) {
         name: name.trim(),
         city: city.trim(),
         address: address.trim(),
+        details: details.trim(),
+        instructions: instructions.trim(),
+        amenities: amenities.trim(),
+        photoUrl: photoUrl.trim(),
         organizationId: org?.id ?? selected.organizationId,
         organizationName,
         status,
@@ -253,6 +269,10 @@ export function ComplexesPage({ onNavigate }: PageProps) {
         name: name.trim(),
         city: city.trim(),
         address: address.trim(),
+        details: details.trim(),
+        instructions: instructions.trim(),
+        amenities: amenities.trim(),
+        photoUrl: photoUrl.trim(),
         organizationId: org?.id ?? organizations[0]?.id ?? '',
         organizationName,
         status,
@@ -373,6 +393,10 @@ export function ComplexesPage({ onNavigate }: PageProps) {
             <Field label="Name"><input required autoFocus value={name} onChange={(event) => setName(event.target.value)} /></Field>
             <Field label="City"><input required value={city} onChange={(event) => setCity(event.target.value)} /></Field>
             <Field label="Address"><input value={address} onChange={(event) => setAddress(event.target.value)} /></Field>
+            <Field label="Details"><input value={details} onChange={(event) => setDetails(event.target.value)} placeholder="What a visitor should know" /></Field>
+            <Field label="Visitor instructions"><input value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="Shown when they arrive" /></Field>
+            <Field label="Amenities"><input value={amenities} onChange={(event) => setAmenities(event.target.value)} placeholder="Pool, gym, lobby" /></Field>
+            <Field label="Photograph"><input value={photoUrl} onChange={(event) => setPhotoUrl(event.target.value)} placeholder="https://…" /></Field>
             <Field label="Organization">
               <select required value={organizationName} onChange={(event) => setOrganizationName(event.target.value)}>
                 <option value="">Select</option>
@@ -773,6 +797,13 @@ export function LocationsPage() {
   const [code, setCode] = useState('')
   const [mapped, setMapped] = useState(false)
   const [physicalAddress, setPhysicalAddress] = useState('')
+  const [details, setDetails] = useState('')
+  const [photoUrl, setPhotoUrl] = useState('')
+  const [floorPlanUrl, setFloorPlanUrl] = useState('')
+  const [amenities, setAmenities] = useState('')
+  const [instructions, setInstructions] = useState('')
+  const [accessible, setAccessible] = useState(false)
+  const [available, setAvailable] = useState(true)
   const [latitude, setLatitude] = useState('')
   const [longitude, setLongitude] = useState('')
   const [elevation, setElevation] = useState('')
@@ -794,6 +825,13 @@ export function LocationsPage() {
     setCode('')
     setMapped(false)
     setPhysicalAddress('')
+    setDetails('')
+    setPhotoUrl('')
+    setFloorPlanUrl('')
+    setAmenities('')
+    setInstructions('')
+    setAccessible(false)
+    setAvailable(true)
     setLatitude('')
     setLongitude('')
     setElevation('')
@@ -808,6 +846,13 @@ export function LocationsPage() {
     setCode(selected.code)
     setMapped(selected.mapped)
     setPhysicalAddress(selected.physicalAddress)
+    setDetails(selected.details ?? '')
+    setPhotoUrl(selected.photoUrl ?? '')
+    setFloorPlanUrl(selected.floorPlanUrl ?? '')
+    setAmenities(selected.amenities ?? '')
+    setInstructions(selected.instructions ?? '')
+    setAccessible(selected.accessible === true)
+    setAvailable(selected.available !== false)
     setLatitude(String(selected.latitude))
     setLongitude(String(selected.longitude))
     setElevation(String(selected.elevation))
@@ -836,6 +881,13 @@ export function LocationsPage() {
       code: code.trim(),
       mapped,
       physicalAddress: physicalAddress.trim(),
+      details: details.trim(),
+      photoUrl: photoUrl.trim(),
+      floorPlanUrl: floorPlanUrl.trim(),
+      amenities: amenities.trim(),
+      instructions: instructions.trim(),
+      accessible,
+      available,
       latitude: lat,
       longitude: lng,
       elevation: elev,
@@ -942,6 +994,11 @@ export function LocationsPage() {
             <div><span>Longitude</span><strong>{selected.longitude}</strong></div>
             <div><span>Elevation (m)</span><strong>{selected.elevation}</strong></div>
             <div><span>Map state</span><Status value={selected.mapped ? 'Mapped' : 'Draft'} /></div>
+            <div><span>Details</span><strong>{selected.details || '—'}</strong></div>
+            <div><span>Amenities</span><strong>{selected.amenities || '—'}</strong></div>
+            <div><span>Accessibility</span><strong>{selected.accessible ? 'Accessible route' : 'Not marked'}</strong></div>
+            <div><span>Available</span><strong>{selected.available === false ? 'Unavailable' : 'Available'}</strong></div>
+            <div><span>Instructions</span><strong>{selected.instructions || '—'}</strong></div>
             <ActionBar>
               <button type="button" className="k-btn k-btn--primary" onClick={openEdit}>Edit</button>
               <button type="button" className="k-btn k-btn--ghost" onClick={toggleSelectedMapped}>
@@ -983,6 +1040,17 @@ export function LocationsPage() {
             </Field>
             <Field label="Elevation (m)">
               <input required type="number" step="any" value={elevation} onChange={(event) => setElevation(event.target.value)} placeholder="Meters above datum" />
+            </Field>
+            <Field label="Details"><input value={details} onChange={(event) => setDetails(event.target.value)} /></Field>
+            <Field label="Photograph"><input value={photoUrl} onChange={(event) => setPhotoUrl(event.target.value)} placeholder="https://…" /></Field>
+            <Field label="Floor plan"><input value={floorPlanUrl} onChange={(event) => setFloorPlanUrl(event.target.value)} placeholder="https://…" /></Field>
+            <Field label="Amenities"><input value={amenities} onChange={(event) => setAmenities(event.target.value)} /></Field>
+            <Field label="Instructions"><input value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="Shown on arrival" /></Field>
+            <Field label="Accessible">
+              <label className="k-toggle"><input type="checkbox" checked={accessible} onChange={(event) => setAccessible(event.target.checked)} />Step-free or elevator access</label>
+            </Field>
+            <Field label="Available">
+              <label className="k-toggle"><input type="checkbox" checked={available} onChange={(event) => setAvailable(event.target.checked)} />Open to visitors</label>
             </Field>
             <Field label="Mapped">
               <label className="k-toggle"><input type="checkbox" checked={mapped} onChange={(event) => setMapped(event.target.checked)} />Ready for routing</label>

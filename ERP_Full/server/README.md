@@ -37,7 +37,11 @@ Default port: **8787** (Render injects `PORT` automatically).
 | POST | `/api/v1/visitors` | no | Save visitor id, name, and optional phone |
 | POST | `/api/v1/access/open` | no | QR code or property id → short-lived key for that property only |
 | GET | `/api/v1/hierarchy` | Bearer API key | Complex / building / floor / unit lists |
-| POST | `/api/v1/navigate` | Bearer API key | Outdoor route + indoor path + weather/traffic. `travelMode` is `walk` or `drive` |
+| POST | `/api/v1/navigate` | Bearer API key | Outdoor route + indoor path + weather/traffic. `travelMode` is `walk` or `drive`. `accessible` prefers elevators |
+| GET | `/api/v1/places` | Bearer API key | Mapped places in this property, with details, photos, and instructions |
+| POST | `/api/v1/indoor/route` | Bearer API key | Indoor route between two mapped places. Low confidence asks the visitor to confirm where they are |
+| POST | `/api/v1/tours` | Bearer API key | Order a guided tour of the property and return the first indoor leg |
+| POST | `/api/v1/tours/:id/event` | Bearer API key | `arrive`, `skip`, or `revisit`. Recalculates the remaining tour |
 | POST | `/api/v1/access/validate` | Bearer API key | Tour App property code validation |
 | POST | `/api/v1/tracking/dwell` | Bearer API key | Live dwell heartbeats → `dwell_metrics` |
 

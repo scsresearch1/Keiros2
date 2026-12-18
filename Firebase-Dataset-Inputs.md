@@ -89,6 +89,10 @@ Nav (Properties): Complexes · Buildings · Floors · Units / Locations · **Way
 | name | Name | string | yes | |
 | city | City | string | yes | |
 | address | Address | string | no | |
+| details | Details | string | no | visitor-facing description |
+| instructions | Visitor instructions | string | no | shown in the iPhone app |
+| amenities | Amenities | string | no | facilities at the property |
+| photoUrl | Photograph | string | no | https URL |
 | organizationName | Organization | string | yes | display cache |
 | organizationId | Organization | ref | yes | → organizations |
 | status | Status | enum | yes | Draft \| Mapped \| Review \| Published |
@@ -131,6 +135,13 @@ Every unit/location has a **physical address** and a **coordinate address**.
 | longitude | Longitude | number | yes | WGS84 |
 | elevation | Elevation (m) | number | yes | meters (MSL or project vertical datum) |
 | mapped | Mapped | boolean | no | ready for routing |
+| details | Details | string | no | shown to the visitor |
+| photoUrl | Photograph | string | no | https URL |
+| floorPlanUrl | Floor plan | string | no | https URL |
+| amenities | Amenities | string | no | facilities at this place |
+| instructions | Instructions | string | no | shown on arrival |
+| accessible | Accessible | boolean | no | step-free or elevator access |
+| available | Available | boolean | no | open to visitors |
 
 ### Field locks from Keriosa · collection hint: `keriosa_imports`
 Shown on Units / Locations. Pending rows are reviewed before they become `locations`.
@@ -697,8 +708,21 @@ Visitor mobile tour flow. Mocked locally in v1; fields below are for future Fire
 
 ---
 
+### Guided tour run · collection hint: `tour_runs`
+One row per visitor tour. The property total is also updated on `tours` (`tour-live-{propertyId}`).
+
+| key | label | type | req | notes |
+|-----|-------|------|-----|-------|
+| propertyId | Property | ref | yes | |
+| visitorLabel | Visitor | string | no | name from the iPhone |
+| status | Status | enum | yes | active \| complete |
+| stops | Stops | object[] | yes | locationId, name, status pending \| completed \| skipped, dwellSec |
+| startedAt | Started | datetime | system | |
+| completedAt | Completed | datetime | no | |
+
 ## Changelog
 
+- 2026-12-18 — iPhone Phase 2: indoor place-to-place routes, accessible elevators, guided tours in `tour_runs`, and visitor details on complexes and locations.
 - 2026-12-18 — iPhone Phase 1: property search, nearby, visitor profile, and QR open bound to the property API key.
 - 2026-12-08 — Analytics: Live Sessions lists each App/API visit. Path opens in a new tab with time at each stop, guided tour, and tenant visits. Property autocomplete. Sidebar Analytics reduced to Live Sessions.
 - 2026-09-13 — Tour App live dwell: `POST /api/v1/tracking/dwell` → `dwell_metrics` live fields; ERP time-on-site page auto-refresh.

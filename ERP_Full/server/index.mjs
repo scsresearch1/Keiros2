@@ -12,7 +12,15 @@ import {
   requireScope,
   scanTokenExpiresAt,
 } from './lib/auth.mjs'
-import { buildIndoorExitJourney, buildIndoorJourney, serializeStop } from './lib/indoor.mjs'
+import {
+  buildIndoorExitJourney,
+  buildIndoorJourney,
+  buildIndoorSteps,
+  buildPointJourney,
+  haversineMeters,
+  orderTourStops,
+  serializeStop,
+} from './lib/indoor.mjs'
 import {
   clipStoredPath,
   fallbackSidewalkStops,
@@ -809,7 +817,8 @@ app.post('/api/v1/navigate', (req, res) =>
 
     // Prefer mapped locations; label enrichment + stair routing live in indoor.mjs.
     const indoorPool = locations.filter((l) => l.mapped !== false)
-    let indoor = buildIndoorJourney(unit, indoorPool.length ? indoorPool : locations)
+    const accessible = req.body?.accessible === true
+    let indoor = buildIndoorJourney(unit, indoorPool.length ? indoorPool : locations, { accessible })
     const complexKey = complex?.id || building.complexId || unit.complexId || null
     let pickedRoute = pickStoredRoute(routes, unit, complexKey, building.id)
     let resolvedStops = pickedRoute ? resolveStoredStops(pickedRoute.nodeNames, locations, complexKey) : null
@@ -926,7 +935,7 @@ app.post('/api/v1/navigate', (req, res) =>
     // If the live/custom start is inside a mapped building, plan exit indoor first.
     // Outdoor corridor then begins at that building's exit door (not the indoor pin).
     const indoorExit = explicitStart
-      ? buildIndoorExitJourney(origin, indoorPool.length ? indoorPool : locations)
+      ? buildIndoorExitJourney(origin, indoorPool.length ? indoorPool : locations, { accessible })
       : null
     const outdoorStart =
       indoorExit?.exit &&
@@ -1439,6 +1448,388 @@ app.get('/api/v1/conditions', (req, res) =>
   }),
 )
 
+const TOUR_PLACE_TYPES = new Set(['Unit', 'Room', 'Amenity', 'Pool', 'Gym'])
+
+function scopedPlaces(auth, locations) {
+  return locations.filter(
+    (row) =>
+      row &&
+      row.mapped !== false &&
+      Number.isFinite(Number(row.latitude)) &&
+      Number.isFinite(Number(row.longitude)) &&
+      propertyAllowed(auth, [row.propertyId, row.complexId, row.buildingId]),
+  )
+}
+
+function snapPlace(locations, body) {
+  const originId = String(body.originLocationId || '').trim()
+  if (originId) {
+    const chosen = locations.find((row) => row.id === originId)
+    if (chosen) return { place: chosen, confidence: 'high', distanceM: 0 }
+  }
+  const latitude = Number(body.latitude ?? body.originLatitude)
+  const longitude = Number(body.longitude ?? body.originLongitude)
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+    return { place: null, confidence: 'low', distanceM: null }
+  }
+  let place = null
+  let distanceM = Infinity
+  for (const row of locations) {
+    const meters = haversineMeters({ latitude, longitude }, row)
+    if (meters < distanceM) {
+      distanceM = meters
+      place = row
+    }
+  }
+  if (!place) return { place: null, confidence: 'low', distanceM: null }
+  const confidence = distanceM <= 12 ? 'high' : distanceM <= 30 ? 'medium' : 'low'
+  return { place, confidence, distanceM: Math.round(distanceM) }
+}
+
+function floorMaps(stops, locations, floors) {
+  const ids = []
+  for (const stop of stops) {
+    if (stop?.floorId && !ids.includes(stop.floorId)) ids.push(stop.floorId)
+  }
+  return ids.map((id) => {
+    const floor = floors.find((item) => item.id === id)
+    const points = locations.filter((row) => row.floorId === id).map(serializeStop)
+    return {
+      id,
+      label: floor?.label || points[0]?.floorLabel || '',
+      buildingId: floor?.buildingId || points[0]?.buildingId || '',
+      buildingName: floor?.buildingName || points[0]?.buildingName || '',
+      floorPlanUrl: String(floor?.floorPlanUrl || points.find((point) => point.floorPlanUrl)?.floorPlanUrl || ''),
+      points,
+    }
+  })
+}
+
+function indoorBody({ journey, locations, floors, origin, destination, confidence }) {
+  return {
+    askConfirm: confidence !== 'high',
+    confidence,
+    snapped: serializeStop(origin),
+    destination: serializeStop(destination),
+    distanceM: journey.distanceM,
+    walkMinutes: journey.walkMinutes,
+    floorChanges: journey.floorChanges,
+    accessible: Boolean(journey.accessible),
+    steps: buildIndoorSteps(journey, destination.name, 0, 'enter'),
+    floors: floorMaps(journey.stops, locations, floors),
+  }
+}
+
+function propertyStory(complex, building) {
+  const source = complex || building || {}
+  return {
+    name: source.name || building?.name || '',
+    details: String(source.details || ''),
+    instructions: String(source.instructions || building?.instructions || ''),
+    amenities: String(source.amenities || ''),
+    photoUrl: String(source.photoUrl || building?.photoUrl || ''),
+  }
+}
+
+app.get('/api/v1/places', (req, res) =>
+  withAuth(req, res, null, async (auth, rid) => {
+    if (!requireScope(auth, 'maps:read') && !requireScope(auth, 'routes:read')) {
+      const err = new Error('API key lacks maps:read or routes:read scope')
+      err.status = 403
+      throw err
+    }
+    const [locations, floors, complexes, buildings] = await Promise.all([
+      loadCollection('locations'),
+      loadCollection('floors'),
+      loadCollection('complexes'),
+      loadCollection('buildings'),
+    ])
+    const places = scopedPlaces(auth, locations).map((row) => {
+      const card = serializeStop(row)
+      const floor = floors.find((item) => item.id === row.floorId)
+      if (!card.floorPlanUrl && floor?.floorPlanUrl) card.floorPlanUrl = String(floor.floorPlanUrl)
+      return card
+    })
+    const sample = places[0]
+    const complex = complexes.find((item) => propertyAllowed(auth, [item.id])) || complexes.find((item) => item.id === sample?.complexId)
+    const building = buildings.find((item) => propertyAllowed(auth, [item.id, item.complexId])) || buildings.find((item) => item.id === sample?.buildingId)
+    return {
+      body: { places, property: propertyStory(complex, building) },
+      logMeta: { places: places.length, requestId: rid },
+    }
+  }),
+)
+
+app.post('/api/v1/indoor/route', (req, res) =>
+  withAuth(req, res, null, async (auth, rid) => {
+    if (!requireScope(auth, 'maps:read') && !requireScope(auth, 'routes:read')) {
+      const err = new Error('API key lacks maps:read or routes:read scope')
+      err.status = 403
+      throw err
+    }
+    const [locations, floors, complexes, buildings] = await Promise.all([
+      loadCollection('locations'),
+      loadCollection('floors'),
+      loadCollection('complexes'),
+      loadCollection('buildings'),
+    ])
+    const pool = scopedPlaces(auth, locations)
+    const destination = pool.find((row) => row.id === String(req.body?.destinationLocationId || req.body?.unitId || '').trim())
+    if (!destination) {
+      const err = new Error('Choose a mapped place in this property')
+      err.status = 400
+      throw err
+    }
+    const snapped = snapPlace(pool, req.body || {})
+    const origin = snapped.place || pool.find((row) => row.id !== destination.id)
+    if (!origin) {
+      const err = new Error('This property needs at least two mapped places')
+      err.status = 400
+      throw err
+    }
+    const accessible = req.body?.accessible === true
+    const journey = buildPointJourney(origin, destination, pool, { accessible })
+    const complex = complexes.find((item) => item.id === (destination.complexId || destination.propertyId))
+    const building = buildings.find((item) => item.id === destination.buildingId)
+    let sessionId = String(req.body?.sessionId || '').trim()
+    if (!sessionId) {
+      sessionId = rid
+      await upsert('navigation_sessions', sessionId, {
+        id: sessionId,
+        createdAt: stamp(),
+        status: 'Active',
+        source: 'TOUR_APP',
+        apiClientId: auth.apiClientId,
+        clientName: auth.clientName,
+        visitorLabel: cleanVisitorLabel(req.body?.visitorLabel) || null,
+        complexId: destination.complexId || complex?.id || null,
+        buildingId: destination.buildingId,
+        buildingName: destination.buildingName,
+        floorId: destination.floorId,
+        floorLabel: destination.floorLabel,
+        unitId: destination.id,
+        unitName: destination.name,
+        requestPath: '/api/v1/indoor/route',
+        mode: 'indoor',
+      })
+    }
+    return {
+      body: {
+        sessionId,
+        property: propertyStory(complex, building),
+        ...indoorBody({
+          journey,
+          locations: pool,
+          floors,
+          origin,
+          destination,
+          confidence: snapped.confidence,
+        }),
+      },
+      logMeta: { destinationId: destination.id, confidence: snapped.confidence, requestId: rid },
+    }
+  }),
+)
+
+app.post('/api/v1/tours', (req, res) =>
+  withAuth(req, res, null, async (auth, rid) => {
+    if (!requireScope(auth, 'maps:read') && !requireScope(auth, 'routes:read')) {
+      const err = new Error('API key lacks maps:read or routes:read scope')
+      err.status = 403
+      throw err
+    }
+    const [locations, floors, complexes, buildings, tours] = await Promise.all([
+      loadCollection('locations'),
+      loadCollection('floors'),
+      loadCollection('complexes'),
+      loadCollection('buildings'),
+      loadCollection('tours'),
+    ])
+    const pool = scopedPlaces(auth, locations)
+    const requested = Array.isArray(req.body?.locationIds) ? req.body.locationIds.map(String) : []
+    let targets = pool.filter(
+      (row) => row.available !== false && (requested.length ? requested.includes(row.id) : TOUR_PLACE_TYPES.has(row.type)),
+    )
+    targets = targets.slice(0, 24)
+    if (!targets.length) {
+      const err = new Error('No mapped places are available for a tour')
+      err.status = 400
+      throw err
+    }
+    const snapped = snapPlace(pool, req.body || {})
+    const origin = snapped.place || targets[0]
+    const accessible = req.body?.accessible === true
+    const ordered = orderTourStops(origin, targets.filter((row) => row.id !== origin.id), pool, { accessible })
+    const stops = (origin && TOUR_PLACE_TYPES.has(origin.type) && !ordered.some((row) => row.id === origin.id) ? [origin, ...ordered] : ordered)
+    const sequence = stops.length ? stops : ordered
+    const runId = `run-${rid}`
+    const destination = sequence[0]
+    const complex = complexes.find((item) => item.id === (destination.complexId || destination.propertyId))
+    const building = buildings.find((item) => item.id === destination.buildingId)
+    const propertyId = destination.propertyId || complex?.id || building?.id || auth.propertyId || 'property'
+    const propertyName = complex?.name || building?.complexName || building?.name || 'Property'
+    const run = {
+      id: runId,
+      propertyId,
+      propertyName,
+      visitorLabel: cleanVisitorLabel(req.body?.visitorLabel) || null,
+      sessionId: String(req.body?.sessionId || '').trim() || null,
+      status: 'active',
+      accessible,
+      startedAt: stamp(),
+      completedAt: null,
+      currentIndex: 0,
+      stops: sequence.map((row) => ({
+        locationId: row.id,
+        name: row.name,
+        floorId: row.floorId,
+        floorLabel: row.floorLabel,
+        buildingId: row.buildingId,
+        buildingName: row.buildingName,
+        status: 'pending',
+        dwellSec: 0,
+      })),
+    }
+    await upsert('tour_runs', runId, run)
+    const aggregateId = `tour-live-${propertyId}`
+    const prev = tours.find((item) => item.id === aggregateId)
+    const starts = (prev?.starts || 0) + 1
+    await upsert('tours', aggregateId, {
+      id: aggregateId,
+      propertyId,
+      propertyName,
+      tourName: prev?.tourName || `${propertyName} tour`,
+      starts,
+      completions: prev?.completions || 0,
+      avgSteps: Math.round((((prev?.avgSteps || sequence.length) * (starts - 1) + sequence.length) / starts) * 10) / 10,
+    })
+    const legOrigin = snapped.place && snapped.place.id !== destination.id ? snapped.place : origin
+    const journey = buildPointJourney(legOrigin, destination, pool, { accessible })
+    return {
+      body: {
+        tour: publicTour(run),
+        property: propertyStory(complex, building),
+        ...indoorBody({
+          journey,
+          locations: pool,
+          floors,
+          origin: legOrigin,
+          destination,
+          confidence: snapped.confidence,
+        }),
+      },
+      logMeta: { tourId: runId, stops: sequence.length, requestId: rid },
+    }
+  }),
+)
+
+app.post('/api/v1/tours/:id/event', (req, res) =>
+  withAuth(req, res, null, async (auth, rid) => {
+    if (!requireScope(auth, 'maps:read') && !requireScope(auth, 'routes:read')) {
+      const err = new Error('API key lacks maps:read or routes:read scope')
+      err.status = 403
+      throw err
+    }
+    const runs = await loadCollection('tour_runs')
+    const run = runs.find((item) => item.id === req.params.id)
+    if (!run) {
+      const err = new Error('Tour not found')
+      err.status = 404
+      throw err
+    }
+    if (auth.propertyId && !propertyAllowed(auth, [run.propertyId])) {
+      const err = new Error('This access key is for a different property')
+      err.status = 403
+      throw err
+    }
+    const action = String(req.body?.action || 'arrive').toLowerCase()
+    const locationId = String(req.body?.locationId || '').trim()
+    const stops = Array.isArray(run.stops) ? run.stops.map((stop) => ({ ...stop })) : []
+    const index = stops.findIndex((stop) => stop.locationId === locationId)
+    if (index >= 0) {
+      if (action === 'skip') stops[index].status = 'skipped'
+      else if (action === 'revisit') stops[index].status = 'pending'
+      else {
+        stops[index].status = 'completed'
+        stops[index].dwellSec = Math.max(0, Number(req.body?.dwellSec) || stops[index].dwellSec || 0)
+      }
+    }
+    const nextIndex = stops.findIndex((stop, stopIndex) => stop.status === 'pending' && stopIndex >= (action === 'revisit' ? index : index + 1))
+    const pendingIndex = nextIndex >= 0 ? nextIndex : stops.findIndex((stop) => stop.status === 'pending')
+    const done = pendingIndex < 0
+    const nextRun = {
+      ...run,
+      stops,
+      currentIndex: done ? stops.length : pendingIndex,
+      status: done ? 'complete' : 'active',
+      completedAt: done ? stamp() : null,
+    }
+    await upsert('tour_runs', run.id, nextRun)
+    if (done) {
+      const tours = await loadCollection('tours')
+      const aggregateId = `tour-live-${run.propertyId}`
+      const prev = tours.find((item) => item.id === aggregateId)
+      await upsert('tours', aggregateId, {
+        id: aggregateId,
+        propertyId: run.propertyId,
+        propertyName: run.propertyName,
+        tourName: prev?.tourName || `${run.propertyName || 'Property'} tour`,
+        starts: prev?.starts || 1,
+        completions: (prev?.completions || 0) + 1,
+        avgSteps: prev?.avgSteps || stops.length,
+        lastCompletedAt: stamp(),
+      })
+    }
+    if (done) {
+      return {
+        body: { tour: publicTour(nextRun), leg: null },
+        logMeta: { tourId: run.id, action, requestId: rid },
+      }
+    }
+    const [locations, floors] = await Promise.all([loadCollection('locations'), loadCollection('floors')])
+    const pool = scopedPlaces(auth, locations)
+    const destination = pool.find((row) => row.id === stops[pendingIndex].locationId)
+    const originId = locationId && action !== 'revisit' ? locationId : stops[Math.max(0, pendingIndex - 1)]?.locationId
+    const origin = pool.find((row) => row.id === originId) || destination
+    const journey = buildPointJourney(origin, destination, pool, { accessible: run.accessible === true })
+    return {
+      body: {
+        tour: publicTour(nextRun),
+        leg: indoorBody({
+          journey,
+          locations: pool,
+          floors,
+          origin,
+          destination,
+          confidence: 'high',
+        }),
+      },
+      logMeta: { tourId: run.id, action, requestId: rid },
+    }
+  }),
+)
+
+function publicTour(run) {
+  const stops = run.stops || []
+  return {
+    id: run.id,
+    status: run.status,
+    startedAt: run.startedAt,
+    completedAt: run.completedAt,
+    stops: stops.map((stop) => ({
+      id: stop.locationId,
+      name: stop.name,
+      floorLabel: stop.floorLabel || '',
+      buildingName: stop.buildingName || '',
+      status: stop.status,
+      dwellSec: stop.dwellSec || 0,
+    })),
+    completed: stops.filter((stop) => stop.status === 'completed').length,
+    pending: stops.filter((stop) => stop.status === 'pending').length,
+    skipped: stops.filter((stop) => stop.status === 'skipped').length,
+  }
+}
+
 /**
  * Realtime dwell / zone occupancy from Tour App.
  * Upserts Firestore `dwell_metrics` so ERP Dwell-Time page can show live values.
@@ -1542,6 +1933,40 @@ app.post('/api/v1/tracking/dwell', (req, res) =>
       longitude: body.longitude ?? loc?.longitude ?? null,
     }
     await upsert('dwell_metrics', metricId, metric)
+    const levels = []
+    if (loc?.floorId) {
+      levels.push({ id: `dm-floor-${loc.floorId}`, zone: `Floor ${loc.floorLabel || ''}`.trim(), scope: 'floor', locationId: loc.floorId })
+    }
+    if (loc?.buildingId) {
+      levels.push({
+        id: `dm-bldg-${loc.buildingId}`,
+        zone: `Building ${loc.buildingName || building?.name || ''}`.trim(),
+        scope: 'building',
+        locationId: loc.buildingId,
+      })
+    }
+    for (const level of levels) {
+      const levelPrev = existing.find((row) => row.id === level.id)
+      let levelVisits = levelPrev?.visits ?? 0
+      let levelActive = levelPrev?.activeVisitors ?? 0
+      let levelAvg = levelPrev?.avgDwellMin ?? 0
+      if (event === 'enter') levelActive += 1
+      else if (event === 'leave' || event === 'complete') {
+        levelActive = Math.max(0, levelActive - 1)
+        levelVisits += 1
+        levelAvg = levelVisits <= 1 ? sampleMin : Math.round(((levelAvg * (levelVisits - 1) + sampleMin) / levelVisits) * 10) / 10
+      } else if (levelActive < 1) levelActive = 1
+      await upsert('dwell_metrics', level.id, {
+        ...metric,
+        id: level.id,
+        locationId: level.locationId,
+        zone: level.zone,
+        scope: level.scope,
+        visits: levelVisits,
+        avgDwellMin: levelAvg,
+        activeVisitors: levelActive,
+      })
+    }
 
     if (sessionId) {
       const sessions = await loadCollection('navigation_sessions')

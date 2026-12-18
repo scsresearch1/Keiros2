@@ -60,18 +60,28 @@ function isHub(loc) {
   return HUB_TYPES.has(type) || /corridor|hall|lobby|elevator|stair|door|entry/i.test(loc.name || '')
 }
 
-function edgeCost(a, b) {
+function edgeCost(a, b, options = {}) {
   let meters = haversineMeters(a, b)
   // Prefer corridors / hubs over cutting through random units
   if (!isHub(a) && !isHub(b)) meters *= 1.35
   if (VERTICAL_TYPES.has(effectiveType(a)) || VERTICAL_TYPES.has(effectiveType(b))) meters *= 0.92
   if (effectiveType(a) === 'Unit' && effectiveType(b) === 'Unit') meters *= 1.55
   meters += Math.abs((a.elevation || 0) - (b.elevation || 0)) * 0.4
+  if (options.accessible) {
+    const stair =
+      isStairish(a) ||
+      isStairish(b) ||
+      effectiveType(a) === 'Stairs' ||
+      effectiveType(b) === 'Stairs'
+    const elevator = effectiveType(a) === 'Elevator' || effectiveType(b) === 'Elevator'
+    if (stair) meters *= 8
+    if (elevator) meters *= 0.7
+  }
   return meters
 }
 
 /** Same-floor kNN graph + Dijkstra. */
-function dijkstraFloor(from, to, floorLocs) {
+function dijkstraFloor(from, to, floorLocs, options = {}) {
   if (from.id === to.id) return [from]
   const nodes = floorLocs.filter((l) => l.id)
   if (!nodes.find((n) => n.id === from.id) || !nodes.find((n) => n.id === to.id)) {
@@ -92,7 +102,7 @@ function dijkstraFloor(from, to, floorLocs) {
       // Cap edge length so we do not jump across the whole floor in one hop
       const maxEdge = 90
       if (d > maxEdge && !isHub(a) && !isHub(b)) continue
-      const cost = edgeCost(a, b)
+      const cost = edgeCost(a, b, options)
       adj.get(a.id).push({ id: b.id, cost })
       adj.get(b.id).push({ id: a.id, cost })
     }
@@ -103,15 +113,15 @@ function dijkstraFloor(from, to, floorLocs) {
     const hubs = nodes.filter((n) => isHub(n) && n.id !== endpoint.id)
     hubs.sort((a, b) => haversineMeters(endpoint, a) - haversineMeters(endpoint, b))
     for (const h of hubs.slice(0, 3)) {
-      const cost = edgeCost(endpoint, h)
+      const cost = edgeCost(endpoint, h, options)
       adj.get(endpoint.id).push({ id: h.id, cost })
       adj.get(h.id).push({ id: endpoint.id, cost })
     }
   }
 
   // Guarantee direct edge as fallback
-  adj.get(from.id).push({ id: to.id, cost: edgeCost(from, to) * 1.2 })
-  adj.get(to.id).push({ id: from.id, cost: edgeCost(from, to) * 1.2 })
+  adj.get(from.id).push({ id: to.id, cost: edgeCost(from, to, options) * 1.2 })
+  adj.get(to.id).push({ id: from.id, cost: edgeCost(from, to, options) * 1.2 })
 
   const byId = new Map(nodes.map((n) => [n.id, n]))
   const dist = new Map(nodes.map((n) => [n.id, Infinity]))
@@ -157,8 +167,12 @@ function dijkstraFloor(from, to, floorLocs) {
   return path.filter(Boolean)
 }
 
-function pickVertical(buildingLocs, fromFloorId, toFloorId, nearFrom, nearTo) {
-  const cores = buildingLocs.filter((l) => isVerticalish(l) || VERTICAL_TYPES.has(effectiveType(l)))
+function pickVertical(buildingLocs, fromFloorId, toFloorId, nearFrom, nearTo, options = {}) {
+  let cores = buildingLocs.filter((l) => isVerticalish(l) || VERTICAL_TYPES.has(effectiveType(l)))
+  if (options.accessible) {
+    const elevators = cores.filter((l) => effectiveType(l) === 'Elevator')
+    if (elevators.length) cores = elevators
+  }
   if (!cores.length) return null
   // Prefer elevator, then stairs; score by distance to both ends
   return [...cores].sort((a, b) => {
@@ -187,13 +201,13 @@ function floorRank(loc) {
  * Ordered vertical / stair chain between floors (Start → turn → Top),
  * inferred from labels when Keriosa locked a walkable stair sequence.
  */
-function buildVerticalChain(buildingLocs, fromFloorId, toFloorId, nearFrom, nearTo) {
+function buildVerticalChain(buildingLocs, fromFloorId, toFloorId, nearFrom, nearTo, options = {}) {
   const verticals = buildingLocs.filter((l) => isVerticalish(l))
   if (!verticals.length) return null
 
   const elevators = verticals.filter((l) => effectiveType(l) === 'Elevator')
-  if (elevators.length && !verticals.some(isStairish)) {
-    const core = pickVertical(buildingLocs, fromFloorId, toFloorId, nearFrom, nearTo)
+  if (elevators.length && (options.accessible || !verticals.some(isStairish))) {
+    const core = pickVertical(buildingLocs, fromFloorId, toFloorId, nearFrom, nearTo, options)
     return core ? [core] : null
   }
 
@@ -233,7 +247,7 @@ function appendUnique(path, stop) {
 /**
  * Full indoor path: same-building multi-floor with corridor graph; cross-building via lobbies.
  */
-export function routePath(from, to, locations) {
+export function routePath(from, to, locations, options = {}) {
   if (from.id === to.id) return [from]
 
   if (from.buildingId !== to.buildingId) {
@@ -251,8 +265,8 @@ export function routePath(from, to, locations) {
       ) ?? to
     const buildingFrom = locations.filter((l) => l.buildingId === from.buildingId && l.floorId === from.floorId)
     const buildingTo = locations.filter((l) => l.buildingId === to.buildingId && l.floorId === to.floorId)
-    const legA = dijkstraFloor(from, fromHub, buildingFrom.length ? buildingFrom : [from, fromHub])
-    const legB = dijkstraFloor(toHub, to, buildingTo.length ? buildingTo : [toHub, to])
+    const legA = dijkstraFloor(from, fromHub, buildingFrom.length ? buildingFrom : [from, fromHub], options)
+    const legB = dijkstraFloor(toHub, to, buildingTo.length ? buildingTo : [toHub, to], options)
     const merged = [...legA]
     if (toHub.id !== fromHub.id) merged.push(toHub)
     for (const s of legB) {
@@ -267,9 +281,9 @@ export function routePath(from, to, locations) {
     )
     const fromFloor = buildingLocs.filter((l) => l.floorId === from.floorId)
     const toFloor = buildingLocs.filter((l) => l.floorId === to.floorId)
-    const chain = buildVerticalChain(buildingLocs, from.floorId, to.floorId, from, to)
+    const chain = buildVerticalChain(buildingLocs, from.floorId, to.floorId, from, to, options)
     if (!chain?.length) {
-      return [...dijkstraFloor(from, to, [...fromFloor, ...toFloor, from, to])]
+      return [...dijkstraFloor(from, to, [...fromFloor, ...toFloor, from, to], options)]
     }
 
     const first = chain[0]
@@ -295,7 +309,7 @@ export function routePath(from, to, locations) {
         name: /L\d+/i.test(String(last.name)) ? last.name : `${last.name} (${to.floorLabel})`,
       }
 
-    const legA = dijkstraFloor(from, onFrom, fromFloor.length ? [...fromFloor, onFrom] : [from, onFrom])
+    const legA = dijkstraFloor(from, onFrom, fromFloor.length ? [...fromFloor, onFrom] : [from, onFrom], options)
     const path = [...legA]
     // Walk the labeled stair chain once (Start → turn → Top), then finish on the destination floor.
     for (const node of chain) appendUnique(path, node)
@@ -305,6 +319,7 @@ export function routePath(from, to, locations) {
       onTo,
       to,
       legBNodes.length ? [...legBNodes, onTo, to] : [onTo, to],
+      options,
     )
     for (const s of legB) appendUnique(path, s)
     return path
@@ -313,7 +328,7 @@ export function routePath(from, to, locations) {
   const floorLocs = locations.filter(
     (l) => l.buildingId === from.buildingId && l.floorId === from.floorId,
   )
-  return dijkstraFloor(from, to, floorLocs.length ? floorLocs : [from, to])
+  return dijkstraFloor(from, to, floorLocs.length ? floorLocs : [from, to], options)
 }
 
 export function nearestEntry(locations, preferNear = null, preferFloorId = null) {
@@ -468,7 +483,7 @@ const INSIDE_START_M = 45
  * When the user starts inside a mapped building: nearest pin → building exit/entry.
  * Returns null if the origin is outdoors (not near any mapped location).
  */
-export function buildIndoorExitJourney(originPoint, allLocations) {
+export function buildIndoorExitJourney(originPoint, allLocations, options = {}) {
   if (
     !originPoint ||
     !Number.isFinite(originPoint.latitude) ||
@@ -500,7 +515,7 @@ export function buildIndoorExitJourney(originPoint, allLocations) {
   if (!exit || exit.id === startLoc.id) {
     return null
   }
-  const stops = routePath(startLoc, exit, buildingLocs)
+  const stops = routePath(startLoc, exit, buildingLocs, options)
   if (!stops.length || stops.length < 2) return null
   const floorChanges = Math.max(0, new Set(stops.map((s) => s.floorId)).size - 1)
   const distanceM = pathDistanceMeters(stops)
@@ -540,7 +555,7 @@ function instructionForExitStop(stops, i, exitLabel) {
   return instructionForStop(stops, i, exitLabel)
 }
 
-export function buildIndoorJourney(destination, allLocations) {
+export function buildIndoorJourney(destination, allLocations, options = {}) {
   const enrichedAll = enrichLocations(allLocations)
   const dest = enrichLocation(destination)
   let buildingLocs = filterBuildingOutliers(
@@ -575,7 +590,7 @@ export function buildIndoorJourney(destination, allLocations) {
       cues,
     }
   }
-  const stops = routePath(entry, dest, buildingLocs)
+  const stops = routePath(entry, dest, buildingLocs, options)
   const floorChanges = Math.max(0, new Set(stops.map((s) => s.floorId)).size - 1)
   const distanceM = pathDistanceMeters(stops)
   const cues = stops.map((_, i) => instructionForStop(stops, i, dest.name))
@@ -646,5 +661,60 @@ export function serializeStop(loc) {
     longitude: e.longitude,
     elevation: e.elevation,
     physicalAddress: e.physicalAddress || e.address || e.labelSourceName || null,
+    details: textField(e.details || e.description),
+    photoUrl: textField(e.photoUrl),
+    floorPlanUrl: textField(e.floorPlanUrl),
+    amenities: textField(e.amenities),
+    instructions: textField(e.instructions),
+    accessible: e.accessible === true,
+    available: e.available !== false,
   }
+}
+
+function textField(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+/** Indoor path between any two mapped locations, including other floors and buildings. */
+export function buildPointJourney(from, to, allLocations, options = {}) {
+  const enrichedAll = enrichLocations(allLocations).filter((location) => location.mapped !== false)
+  const start = enrichLocation(from)
+  const dest = enrichLocation(to)
+  const pool = enrichedAll.length ? enrichedAll : [start, dest]
+  const stops = routePath(start, dest, pool, options)
+  const floorChanges = Math.max(0, new Set(stops.map((stop) => stop.floorId)).size - 1)
+  const distanceM = pathDistanceMeters(stops)
+  const cues = stops.map((_, index) => instructionForStop(stops, index, dest.name))
+  return {
+    stops,
+    distanceM: Math.round(distanceM),
+    walkMinutes: estimateWalkMinutes(distanceM, floorChanges),
+    floorChanges,
+    entry: start,
+    cues,
+    accessible: Boolean(options.accessible),
+  }
+}
+
+/** Nearest-neighbor order so a tour walks the shorter indoor legs first. */
+export function orderTourStops(start, targets, locations, options = {}) {
+  const remaining = [...targets]
+  const ordered = []
+  let cursor = start
+  while (remaining.length) {
+    let best = 0
+    let bestCost = Infinity
+    for (let index = 0; index < remaining.length; index += 1) {
+      const path = routePath(cursor, remaining[index], locations, options)
+      const cost = pathDistanceMeters(path)
+      if (cost < bestCost) {
+        bestCost = cost
+        best = index
+      }
+    }
+    const next = remaining.splice(best, 1)[0]
+    ordered.push(next)
+    cursor = next
+  }
+  return ordered
 }

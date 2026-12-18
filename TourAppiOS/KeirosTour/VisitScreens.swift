@@ -12,6 +12,7 @@ struct VisitRootView: View {
             case .home: PropertyHomeScreen(store: store)
             case .destination: DestinationScreen(store: store)
             case .navigating: TripScreen(store: store)
+            case .summary: TourSummaryScreen(store: store)
             }
             if store.scanning {
                 QrScanView(onCancel: { store.scanning = false }, onScanned: store.openScan)
@@ -176,12 +177,23 @@ struct DestinationScreen: View {
                         Text("Drive").tag("drive")
                     }
                     .pickerStyle(.segmented)
+                    Toggle("Accessible route", isOn: $store.accessible)
+                        .tint(KeirosColor.teal)
+                        .foregroundStyle(.white)
+                    if !store.propertyNote.isEmpty {
+                        Text(store.propertyNote).font(.subheadline).foregroundStyle(KeirosColor.secondary)
+                    }
                     if let message = store.message {
                         Text(message).font(.subheadline).foregroundStyle(KeirosColor.danger)
                     }
                 }
             }
             PrimaryButton(label: store.busy ? "Finding the route…" : "Start", action: store.startTrip, enabled: !store.busy && !store.unitId.isEmpty)
+            Button(store.busy ? "Planning the tour…" : "Tour this property") { store.startTour() }
+                .font(.headline)
+                .foregroundStyle(KeirosColor.teal)
+                .frame(maxWidth: .infinity)
+                .disabled(store.busy)
         }
         .padding(20)
     }
@@ -244,19 +256,151 @@ struct TripScreen: View {
 
     private var indoorLayer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Inside the building")
+            Text(floorTitle)
                 .font(.headline)
                 .foregroundStyle(.white)
             Text(store.currentStep?.instruction ?? "Follow the mapped points.")
                 .foregroundStyle(KeirosColor.secondary)
-            if let plan = store.plan {
-                CampusSketch(steps: plan.steps.filter { $0.phase == "indoor" }, activeId: store.currentStep?.id, user: store.userFix)
-                    .frame(height: 220)
+            if let planURL = floorPlanURL {
+                AsyncImage(url: planURL) { image in
+                    image.resizable().scaledToFit()
+                } placeholder: {
+                    Color.white.opacity(0.08)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 140)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
             }
-            Spacer()
+            CampusSketch(steps: floorSteps, marks: floorPoints, activeId: store.currentStep?.id, user: store.userFix)
+                .frame(height: 180)
+            if store.needsConfirm {
+                Button("I am here") { store.choosingPlace = true }
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(KeirosColor.teal)
+            }
+            if let tour = store.tour {
+                Text("\(tour.completed) done · \(tour.pending) left · \(tour.skipped) skipped")
+                    .font(.subheadline)
+                    .foregroundStyle(KeirosColor.secondary)
+            }
+            if store.arrived { arrivalCard }
+            if store.choosingPlace { placeList }
+            Spacer(minLength: 160)
         }
         .padding(16)
         .background(KeirosColor.navy.opacity(0.94))
+    }
+
+    private var floorTitle: String {
+        let floor = store.currentStep?.floorLabel ?? store.floorMaps.first?.label ?? ""
+        let building = store.arrival?.buildingName ?? store.floorMaps.first?.buildingName ?? ""
+        let title = [building, floor].filter { !$0.isEmpty }.joined(separator: " · ")
+        return title.isEmpty ? "Inside the building" : title
+    }
+
+    private var floorSteps: [NavStep] {
+        let indoor = store.plan?.steps.filter { $0.phase == "indoor" } ?? []
+        let floor = store.currentStep?.floorId ?? ""
+        guard !floor.isEmpty else { return indoor }
+        let same = indoor.filter { $0.floorId == floor }
+        return same.isEmpty ? indoor : same
+    }
+
+    private var floorPoints: [PlaceChoice] {
+        let floor = store.currentStep?.floorId ?? ""
+        if let map = store.floorMaps.first(where: { $0.id == floor }) ?? (floor.isEmpty ? store.floorMaps.first : nil) {
+            if !map.points.isEmpty { return map.points }
+        }
+        let label = store.currentStep?.floorLabel ?? ""
+        let known = store.places.filter { place in
+            (!floor.isEmpty && place.detail == floor) || (!label.isEmpty && place.floorLabel == label)
+        }
+        return known
+    }
+
+    private var floorPlanURL: URL? {
+        let floor = store.currentStep?.floorId ?? ""
+        let fromMap = store.floorMaps.first { $0.id == floor }?.floorPlanUrl ?? store.floorMaps.first?.floorPlanUrl ?? ""
+        let fromPlace = floorPoints.first { !$0.floorPlanUrl.isEmpty }?.floorPlanUrl ?? ""
+        let raw = fromMap.isEmpty ? fromPlace : fromMap
+        guard let url = URL(string: raw), url.scheme == "https" else { return nil }
+        return url
+    }
+
+    private var arrivalCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(store.arrival?.name ?? "Arrived")
+                .font(.headline)
+                .foregroundStyle(.white)
+            if let place = store.arrival {
+                if !place.details.isEmpty { Text(place.details).foregroundStyle(KeirosColor.secondary) }
+                if !place.amenities.isEmpty { Text(place.amenities).foregroundStyle(KeirosColor.secondary) }
+                if !place.instructions.isEmpty { Text(place.instructions).foregroundStyle(.white) }
+                if store.accessible && !place.accessible {
+                    Text("This place is not marked accessible.").foregroundStyle(KeirosColor.secondary)
+                }
+                if let url = URL(string: place.floorPlanUrl), url.scheme == "https" {
+                    AsyncImage(url: url) { image in
+                        image.resizable().scaledToFit()
+                    } placeholder: {
+                        Color.white.opacity(0.08)
+                    }
+                    .frame(height: 100)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+                if !place.available { Text("This place is not available right now.").foregroundStyle(KeirosColor.danger) }
+                if let url = URL(string: place.photoUrl), !place.photoUrl.isEmpty {
+                    AsyncImage(url: url) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Color.white.opacity(0.08)
+                    }
+                    .frame(height: 120)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+            }
+            HStack {
+                if store.tour != nil {
+                    Button("Next place") { store.advanceTour("arrive") }.foregroundStyle(KeirosColor.teal)
+                    Button("Skip") { store.advanceTour("skip") }.foregroundStyle(KeirosColor.secondary)
+                } else {
+                    Button("Done") { store.endTrip(arrived: true) }.foregroundStyle(KeirosColor.teal)
+                }
+                Button("Another place") { store.choosingPlace = true }.foregroundStyle(.white)
+            }
+            .font(.subheadline.weight(.bold))
+        }
+    }
+
+    private var placeList: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(store.needsConfirm ? "Confirm where you are" : "Go to")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white)
+                ForEach(store.places.filter { $0.available }) { place in
+                    Button {
+                        if store.needsConfirm && !store.arrived {
+                            store.confirmHere(place.id)
+                        } else {
+                            store.goTo(placeId: place.id)
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(place.name).foregroundStyle(.white)
+                            Text([place.buildingName, place.floorLabel].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption)
+                                .foregroundStyle(KeirosColor.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(Color.white.opacity(0.06))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+            }
+        }
+        .frame(maxHeight: 180)
     }
 
     private var card: some View {
@@ -275,6 +419,14 @@ struct TripScreen: View {
             HStack {
                 Button(store.voiceOn ? "Mute" : "Voice on", action: store.toggleVoice)
                     .foregroundStyle(KeirosColor.teal)
+                if store.campus {
+                    Button("Change place") { store.choosingPlace = true }
+                        .foregroundStyle(.white)
+                }
+                if store.tour != nil, !store.arrived {
+                    Button("Skip") { store.advanceTour("skip") }
+                        .foregroundStyle(KeirosColor.secondary)
+                }
                 Spacer()
                 Button("End") { store.endTrip(arrived: false) }
                     .foregroundStyle(KeirosColor.danger)
@@ -310,8 +462,52 @@ struct TripScreen: View {
     }
 }
 
+struct TourSummaryScreen: View {
+    @ObservedObject var store: VisitStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Tour complete")
+                .font(.title2.bold())
+                .foregroundStyle(.white)
+            if let tour = store.tour {
+                Text("\(tour.completed) visited · \(tour.skipped) skipped")
+                    .foregroundStyle(KeirosColor.secondary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(tour.stops) { stop in
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(stop.name).foregroundStyle(.white)
+                                    Text(stop.status).font(.caption).foregroundStyle(KeirosColor.secondary)
+                                }
+                                Spacer()
+                                if stop.dwellSec > 0 {
+                                    Text("\(max(1, stop.dwellSec / 60)) min")
+                                        .foregroundStyle(KeirosColor.secondary)
+                                }
+                                if stop.status != "pending" {
+                                    Button("Revisit") { store.revisit(stop.id) }
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(KeirosColor.teal)
+                                }
+                            }
+                            .padding(12)
+                            .background(Color.white.opacity(0.05))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                }
+            }
+            PrimaryButton(label: "Done", action: store.closeSummary, enabled: true)
+        }
+        .padding(20)
+    }
+}
+
 struct CampusSketch: View {
     var steps: [NavStep]
+    var marks: [PlaceChoice] = []
     var activeId: String?
     var user: CLLocation?
 
@@ -335,6 +531,19 @@ struct CampusSketch: View {
                 points.dropFirst().forEach { path.addLine(to: $0) }
             }
             context.stroke(path, with: .color(KeirosColor.blue), lineWidth: 4)
+            for mark in marks {
+                let point = Geo.slabPoint(
+                    latitude: mark.latitude,
+                    longitude: mark.longitude,
+                    anchorLat: first.latitude,
+                    anchorLng: first.longitude,
+                    width: size.width,
+                    depth: size.height,
+                    metersPerUnit: 8
+                )
+                let rect = CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)
+                context.fill(Path(ellipseIn: rect), with: .color(.white.opacity(0.35)))
+            }
             for (step, point) in zip(steps, points) {
                 let hot = step.id == activeId
                 let rect = CGRect(x: point.x - 7, y: point.y - 7, width: 14, height: 14)

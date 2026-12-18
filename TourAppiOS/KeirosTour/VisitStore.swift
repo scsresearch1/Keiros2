@@ -7,6 +7,7 @@ enum VisitScreen: String {
     case home
     case destination
     case navigating
+    case summary
 }
 
 @MainActor
@@ -35,6 +36,15 @@ final class VisitStore: ObservableObject {
     @Published var scanning = false
     @Published var message: String?
     @Published var userFix: CLLocation?
+    @Published var places: [PlaceChoice] = []
+    @Published var accessible = false
+    @Published var needsConfirm = false
+    @Published var arrived = false
+    @Published var arrival: PlaceChoice?
+    @Published var tour: TourRun?
+    @Published var propertyNote = ""
+    @Published var choosingPlace = false
+    @Published var floorMaps: [FloorMap] = []
 
     let locator = VisitLocator()
     private let voice = DirectionVoice()
@@ -47,6 +57,10 @@ final class VisitStore: ObservableObject {
     private var lastReroute = Date.distantPast
     private var spokenStep = ""
     private var campusStarted: Date?
+    private var legStarted: Date?
+    private var advancing = false
+    private var confirmed = false
+    private var arrivedAt: Date?
     private var dwellTimer: Timer?
     private var reachedStops = Set<String>()
     private var lastNearby = Date.distantPast
@@ -230,6 +244,10 @@ final class VisitStore: ObservableObject {
                     self.campus = false
                     self.showCampusButton = false
                     self.reachedStops = []
+                    self.arrived = false
+                    self.needsConfirm = false
+                    self.choosingPlace = false
+                    self.tour = nil
                     self.screen = .navigating
                     self.busy = false
                     self.locator.setMode(self.travelMode)
@@ -255,7 +273,10 @@ final class VisitStore: ObservableObject {
             stepIndex = index
         }
         campusStarted = Date()
-        speak("On campus navigation", force: true)
+        legStarted = Date()
+        needsConfirm = (userFix?.horizontalAccuracy ?? 99) > 28
+        confirmed = !needsConfirm
+        speakCurrent(force: true)
         sendDwell(event: "enter")
         dwellTimer?.invalidate()
         dwellTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
@@ -272,6 +293,11 @@ final class VisitStore: ObservableObject {
         if campus { sendDwell(event: arrived ? "complete" : "leave") }
         campus = false
         campusStarted = nil
+        legStarted = nil
+        self.arrived = false
+        needsConfirm = false
+        choosingPlace = false
+        tour = nil
         voice.stop()
         locator.stopTrip()
         UIApplication.shared.isIdleTimerDisabled = false
@@ -288,6 +314,7 @@ final class VisitStore: ObservableObject {
         do {
             let opened = try await KeirosClient.open(code: code, propertyId: propertyId)
             let tree = try await KeirosClient.hierarchy(token: opened.token)
+            let loaded = try? await KeirosClient.places(token: opened.token)
             await MainActor.run {
                 self.token = opened.token
                 var hit = opened.property
@@ -298,6 +325,8 @@ final class VisitStore: ObservableObject {
                 self.buildings = tree.buildings
                 self.floors = tree.floors
                 self.units = tree.units
+                self.places = loaded?.places ?? []
+                self.propertyNote = loaded?.note ?? ""
                 self.buildingId = ""
                 self.floorId = ""
                 self.unitId = ""
@@ -340,7 +369,197 @@ final class VisitStore: ObservableObject {
             "travelMode": travelMode,
             "visitorLabel": visitorName,
             "source": "TOUR_APP",
+            "accessible": accessible,
         ]
+    }
+
+    private func positionBody(destinationId: String) -> [String: Any] {
+        var body: [String: Any] = [
+            "destinationLocationId": destinationId,
+            "accessible": accessible,
+            "visitorLabel": visitorName,
+            "sessionId": plan?.sessionId ?? "",
+        ]
+        if let fix = userFix {
+            body["latitude"] = fix.coordinate.latitude
+            body["longitude"] = fix.coordinate.longitude
+        }
+        return body
+    }
+
+    func goTo(placeId: String, originId: String? = nil) {
+        guard !placeId.isEmpty else { return }
+        busy = true
+        message = nil
+        var body = positionBody(destinationId: placeId)
+        if let originId { body["originLocationId"] = originId }
+        let access = token
+        Task {
+            do {
+                let leg = try await KeirosClient.indoorRoute(token: access, body: body)
+                await MainActor.run {
+                    self.busy = false
+                    self.choosingPlace = false
+                    self.needsConfirm = false
+                    self.apply(leg)
+                }
+            } catch {
+                await MainActor.run {
+                    self.busy = false
+                    self.message = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func confirmHere(_ placeId: String) {
+        let pending = tour?.stops.first { $0.status == "pending" }?.id ?? ""
+        let destination = !pending.isEmpty ? pending : (arrival?.id ?? unitId)
+        guard !destination.isEmpty else {
+            needsConfirm = false
+            return
+        }
+        goTo(placeId: destination, originId: placeId)
+    }
+
+    func startTour() {
+        locator.requestWhenInUse()
+        busy = true
+        message = nil
+        var body = positionBody(destinationId: "")
+        body.removeValue(forKey: "destinationLocationId")
+        let chosen = places.filter { ["Unit", "Room", "Amenity", "Pool", "Gym"].contains($0.kind) && $0.available }.map(\.id)
+        if !chosen.isEmpty { body["locationIds"] = chosen }
+        let access = token
+        Task {
+            do {
+                let started = try await KeirosClient.startTour(token: access, body: body)
+                await MainActor.run {
+                    self.busy = false
+                    self.tour = started.tour
+                    self.apply(started.leg)
+                }
+            } catch {
+                await MainActor.run {
+                    self.busy = false
+                    self.message = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func advanceTour(_ action: String) {
+        guard let tour, !advancing else { return }
+        let stopId = tour.stops.first { $0.status == "pending" }?.id ?? arrival?.id ?? ""
+        guard !stopId.isEmpty else { return }
+        advancing = true
+        let dwell = arrivedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
+        let access = token
+        Task {
+            do {
+                let next = try await KeirosClient.tourEvent(
+                    token: access,
+                    tourId: tour.id,
+                    body: ["action": action, "locationId": stopId, "dwellSec": dwell]
+                )
+                await MainActor.run {
+                    self.advancing = false
+                    self.tour = next.tour
+                    if next.tour.status == "complete" || next.leg == nil {
+                        self.arrived = true
+                        self.dwellTimer?.invalidate()
+                        self.dwellTimer = nil
+                        self.locator.stopTrip()
+                        UIApplication.shared.isIdleTimerDisabled = false
+                        self.screen = .summary
+                        self.speak("Tour complete.", force: true)
+                    } else if let leg = next.leg {
+                        self.apply(leg)
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.advancing = false
+                    self.message = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func revisit(_ placeId: String) {
+        guard let tour else {
+            goTo(placeId: placeId)
+            return
+        }
+        advancing = true
+        let access = token
+        Task {
+            do {
+                let next = try await KeirosClient.tourEvent(
+                    token: access,
+                    tourId: tour.id,
+                    body: ["action": "revisit", "locationId": placeId, "dwellSec": 0]
+                )
+                await MainActor.run {
+                    self.advancing = false
+                    self.tour = next.tour
+                    if let leg = next.leg { self.apply(leg) }
+                }
+            } catch {
+                await MainActor.run {
+                    self.advancing = false
+                    self.message = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func closeSummary() {
+        tour = nil
+        arrived = false
+        screen = property == nil ? .home : .destination
+    }
+
+    private func apply(_ leg: IndoorLeg) {
+        let outdoor = plan?.steps.filter { $0.phase != "indoor" } ?? []
+        let steps = campus ? leg.steps : outdoor + leg.steps
+        let session = leg.sessionId.isEmpty ? (plan?.sessionId ?? "") : leg.sessionId
+        plan = NavPlan(
+            sessionId: session,
+            distanceMiles: plan?.distanceMiles ?? 0,
+            durationMinutes: plan?.durationMinutes ?? 0,
+            traffic: plan?.traffic ?? "",
+            weather: plan?.weather ?? "",
+            temperatureF: plan?.temperatureF,
+            path: plan?.path ?? [],
+            steps: steps.isEmpty ? leg.steps : steps,
+            entrance: plan?.entrance,
+            destinationName: leg.place?.name ?? plan?.destinationName ?? "",
+            destination: plan?.destination ?? CLLocationCoordinate2D(latitude: leg.place?.latitude ?? 0, longitude: leg.place?.longitude ?? 0)
+        )
+        floorMaps = leg.floors
+        arrival = leg.place
+        if !leg.propertyNote.isEmpty { propertyNote = leg.propertyNote }
+        needsConfirm = leg.askConfirm
+        confirmed = !leg.askConfirm
+        arrived = false
+        arrivedAt = nil
+        campus = true
+        showCampusButton = false
+        reachedStops = []
+        legStarted = Date()
+        if campusStarted == nil { campusStarted = Date() }
+        if let index = plan?.steps.firstIndex(where: { $0.phase == "indoor" }) { stepIndex = index }
+        screen = .navigating
+        locator.setMode("walk")
+        locator.startTrip()
+        UIApplication.shared.isIdleTimerDisabled = true
+        speakCurrent(force: true)
+        if dwellTimer == nil {
+            dwellTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.sendDwell(event: "heartbeat") }
+            }
+        }
     }
 
     private func ingest(_ location: CLLocation) {
@@ -404,11 +623,15 @@ final class VisitStore: ObservableObject {
         let nearEntrance = plan.entrance.map { location.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude)) < 25 } ?? false
         let indoorAhead = plan.steps.contains { $0.phase == "indoor" }
         let handoff = currentStep?.instruction.range(of: "continue inside", options: .caseInsensitive) != nil
-        showCampusButton = indoorAhead && (nearEntrance || handoff || currentStep?.phase == "indoor")
-        if currentStep?.phase == "indoor" { showCampusButton = true }
+        let indoorsNow = currentStep?.phase == "indoor"
+        showCampusButton = indoorAhead && (nearEntrance || handoff || indoorsNow)
+        if indoorAhead && (nearEntrance || indoorsNow) {
+            enterCampus()
+        }
     }
 
     private func followIndoor(_ location: CLLocation, plan: NavPlan) {
+        if location.horizontalAccuracy > 28, !confirmed { needsConfirm = true }
         let indoor = plan.steps.enumerated().filter { $0.element.phase == "indoor" }
         guard !indoor.isEmpty else { return }
         for row in indoor where row.offset >= stepIndex {
@@ -426,10 +649,14 @@ final class VisitStore: ObservableObject {
                     let visitor = visitorName
                     Task { await KeirosClient.progress(token: access, sessionId: session, pointId: key, indoorIndex: index, visitor: visitor) }
                 }
-                if row.offset == indoor.last?.offset {
+                if row.offset == indoor.last?.offset, !arrived {
+                    arrived = true
+                    needsConfirm = false
+                    let match = places.first { $0.id == key }
+                    if let match { arrival = match }
                     message = "You have arrived."
+                    arrivedAt = Date()
                     speak("You have arrived.", force: true)
-                    endTrip(arrived: true)
                 }
                 break
             }
@@ -477,11 +704,14 @@ final class VisitStore: ObservableObject {
     }
 
     private func sendDwell(event: String) {
-        guard let unit = selectedUnit, let plan else { return }
-        let seconds = campusStarted.map { Int(Date().timeIntervalSince($0)) } ?? 0
+        guard let plan else { return }
+        let placeId = currentStep?.stopId.isEmpty == false ? currentStep!.stopId : (arrival?.id ?? unitId)
+        guard !placeId.isEmpty else { return }
+        let zone = places.first { $0.id == placeId }?.name ?? selectedUnit?.name ?? "Inside"
+        let seconds = legStarted.map { Int(Date().timeIntervalSince($0)) } ?? campusStarted.map { Int(Date().timeIntervalSince($0)) } ?? 0
         let body: [String: Any] = [
-            "locationId": unit.id,
-            "zone": unit.name,
+            "locationId": placeId,
+            "zone": zone,
             "sessionId": plan.sessionId,
             "event": event,
             "dwellSec": seconds,
