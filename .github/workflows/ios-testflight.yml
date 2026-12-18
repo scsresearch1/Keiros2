@@ -158,20 +158,41 @@ jobs:
           set -euo pipefail
           IPA="$(find "$RUNNER_TEMP/export" -name "*.ipa" | head -n 1)"
           test -n "$IPA"
-          python3 -m pip install --quiet PyJWT cryptography
           python3 - <<'PY'
-          import json, os, time, urllib.error, urllib.parse, urllib.request
-          import jwt
+          import base64, json, os, subprocess, time, urllib.error, urllib.parse, urllib.request
 
           key_id = os.environ["KEY_ID"]
           issuer = os.environ["ISSUER_ID"]
           key_path = os.path.expanduser(f"~/private_keys/AuthKey_{key_id}.p8")
-          token = jwt.encode(
+
+          def b64(data):
+              return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+          header = b64(json.dumps({"alg": "ES256", "kid": key_id, "typ": "JWT"}, separators=(",", ":")).encode())
+          payload = b64(json.dumps(
               {"iss": issuer, "exp": int(time.time()) + 900, "aud": "appstoreconnect-v1"},
-              open(key_path).read(),
-              algorithm="ES256",
-              headers={"kid": key_id, "typ": "JWT"},
+              separators=(",", ":"),
+          ).encode())
+          signing_input = f"{header}.{payload}".encode()
+          signature = subprocess.check_output(
+              ["openssl", "dgst", "-sha256", "-sign", key_path],
+              input=signing_input,
           )
+
+          def der_to_raw(der):
+              index = 2
+              if der[1] & 0x80:
+                  index = 2 + (der[1] & 0x7F)
+              def read_int():
+                  nonlocal index
+                  length = der[index + 1]
+                  index += 2
+                  value = der[index:index + length]
+                  index += length
+                  return value[-32:].rjust(32, b"\x00")
+              return read_int() + read_int()
+
+          token = f"{header}.{payload}.{b64(der_to_raw(signature))}"
           headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
           def request(method, path, body=None):
@@ -214,10 +235,12 @@ jobs:
                   }
               })
               print(f"Created App Store Connect app {created['data']['id']}")
+              time.sleep(20)
           PY
           xcrun altool --upload-app --type ios --file "$IPA" --apiKey "$KEY_ID" --apiIssuer "$ISSUER_ID"
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: keiros-tour-ipa
           path: ${{ runner.temp }}/export/*.ipa
