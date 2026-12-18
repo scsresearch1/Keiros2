@@ -5,7 +5,13 @@ import { fileURLToPath } from 'node:url'
 import { existsSync } from 'node:fs'
 import dotenv from 'dotenv'
 import { loadCollection, loadDoc, upsert, isUsingLocalFallback, dataSourceLabel } from './lib/firebase.mjs'
-import { authenticateApiKey, extractApiKey, requireScope } from './lib/auth.mjs'
+import {
+  authenticateApiKey,
+  extractApiKey,
+  mintAccessScanToken,
+  requireScope,
+  scanTokenExpiresAt,
+} from './lib/auth.mjs'
 import { buildIndoorExitJourney, buildIndoorJourney, serializeStop } from './lib/indoor.mjs'
 import {
   clipStoredPath,
@@ -260,112 +266,188 @@ function normalizeAccessCode(raw) {
     .replace(/\s+/g, '-')
 }
 
+async function resolveAccessCode(raw) {
+  const code = normalizeAccessCode(raw)
+  if (!code) {
+    const err = new Error('Property code is required')
+    err.status = 400
+    throw err
+  }
+
+  const [codes, complexes] = await Promise.all([
+    loadCollection('property_codes'),
+    loadCollection('complexes'),
+  ])
+
+  const row = codes.find((c) => normalizeAccessCode(c.code) === code)
+  if (!row) {
+    const err = new Error('Invalid or inactive property code')
+    err.status = 404
+    throw err
+  }
+
+  const status = String(row.status || '')
+  if (status === 'Revoked') {
+    const err = new Error('This property code has been revoked')
+    err.status = 403
+    throw err
+  }
+  if (status === 'Expired') {
+    const err = new Error('This property code has expired')
+    err.status = 403
+    throw err
+  }
+
+  if (row.expiresAt) {
+    const exp = new Date(`${row.expiresAt}T23:59:59`)
+    if (!Number.isNaN(exp.getTime()) && exp.getTime() < Date.now()) {
+      const err = new Error('This property code has expired')
+      err.status = 403
+      throw err
+    }
+  }
+
+  if (status && status !== 'Active') {
+    const err = new Error('Invalid or inactive property code')
+    err.status = 403
+    throw err
+  }
+
+  const complex =
+    complexes.find((c) => c.id === row.propertyId) ||
+    complexes.find((c) => c.name === row.propertyName) ||
+    null
+  return { row, complex, code }
+}
+
+async function bumpCodeUsage(row) {
+  const usageRows = await loadCollection('code_usage')
+  let usage = usageRows.find(
+    (u) => u.propertyCodeId === row.id || normalizeAccessCode(u.code) === normalizeAccessCode(row.code),
+  )
+  if (!usage) {
+    usage = {
+      id: `cu-${Date.now().toString(36)}`,
+      propertyCodeId: row.id,
+      propertyId: row.propertyId,
+      code: row.code,
+      propertyName: row.propertyName,
+      scans: 0,
+      uniqueDevices: 0,
+      lastUsed: stamp(),
+    }
+  }
+  usage = {
+    ...usage,
+    scans: Number(usage.scans || 0) + 1,
+    lastUsed: stamp(),
+    propertyName: row.propertyName,
+    code: row.code,
+  }
+  await upsert('code_usage', usage.id, usage)
+}
+
+function propertyAccessPayload(row, complex) {
+  const address = complex?.address || ''
+  const city = complex?.city || ''
+  const stateMatch = address.match(/,\s*([A-Z]{2})\s*\d*$/i)
+  return {
+    code: row.code,
+    propertyId: row.propertyId,
+    complexId: complex?.id || row.propertyId,
+    name: complex?.name || row.propertyName,
+    city,
+    state: stateMatch ? stateMatch[1].toUpperCase() : '',
+    address,
+    label: row.label || null,
+    status: 'Active',
+    expiresAt: row.expiresAt ?? null,
+    apiClientName: row.apiClientName || null,
+    apiKeyPrefix: row.keyPrefix || null,
+  }
+}
+
 /**
  * Validate a Tour App / mobile property access code against ERP Property Codes.
  * Body: { code: string }
  */
 app.post('/api/v1/access/validate', (req, res) =>
   withAuth(req, res, 'maps:read', async (auth, rid) => {
-    const code = normalizeAccessCode(req.body?.code)
-    if (!code) {
-      const err = new Error('Property code is required')
-      err.status = 400
-      throw err
-    }
-
-    const [codes, complexes, usageRows] = await Promise.all([
-      loadCollection('property_codes'),
-      loadCollection('complexes'),
-      loadCollection('code_usage'),
-    ])
-
-    const row = codes.find((c) => normalizeAccessCode(c.code) === code)
-    if (!row) {
-      const err = new Error('Invalid or inactive property code')
-      err.status = 404
-      throw err
-    }
-
-    const status = String(row.status || '')
-    if (status === 'Revoked') {
-      const err = new Error('This property code has been revoked')
-      err.status = 403
-      throw err
-    }
-    if (status === 'Expired') {
-      const err = new Error('This property code has expired')
-      err.status = 403
-      throw err
-    }
-
-    if (row.expiresAt) {
-      const exp = new Date(`${row.expiresAt}T23:59:59`)
-      if (!Number.isNaN(exp.getTime()) && exp.getTime() < Date.now()) {
-        const err = new Error('This property code has expired')
-        err.status = 403
-        throw err
-      }
-    }
-
-    if (status && status !== 'Active') {
-      const err = new Error('Invalid or inactive property code')
-      err.status = 403
-      throw err
-    }
-
-    const complex =
-      complexes.find((c) => c.id === row.propertyId) ||
-      complexes.find((c) => c.name === row.propertyName) ||
-      null
-
-    // bump usage for ERP Code Usage page
-    let usage = usageRows.find((u) => u.propertyCodeId === row.id || normalizeAccessCode(u.code) === code)
-    if (!usage) {
-      usage = {
-        id: `cu-${Date.now().toString(36)}`,
-        propertyCodeId: row.id,
-        propertyId: row.propertyId,
-        code: row.code,
-        propertyName: row.propertyName,
-        scans: 0,
-        uniqueDevices: 0,
-        lastUsed: stamp(),
-      }
-    }
-    usage = {
-      ...usage,
-      scans: Number(usage.scans || 0) + 1,
-      lastUsed: stamp(),
-      propertyName: row.propertyName,
-      code: row.code,
-    }
-    await upsert('code_usage', usage.id, usage)
-
-    const address = complex?.address || ''
-    const city = complex?.city || ''
-    const stateMatch = address.match(/,\s*([A-Z]{2})\s*\d*$/i)
-
+    const { row, complex } = await resolveAccessCode(req.body?.code)
+    await bumpCodeUsage(row)
     return {
       body: {
         ok: true,
         requestId: rid,
-        property: {
-          code: row.code,
-          propertyId: row.propertyId,
-          complexId: complex?.id || row.propertyId,
-          name: complex?.name || row.propertyName,
-          city,
-          state: stateMatch ? stateMatch[1].toUpperCase() : '',
-          address,
-          label: row.label || null,
-          status: 'Active',
-          expiresAt: row.expiresAt ?? null,
-        },
+        property: propertyAccessPayload(row, complex),
       },
       logMeta: { code: row.code, propertyId: row.propertyId, propertyName: row.propertyName },
     }
   }),
 )
+
+/**
+ * iOS / Tour App scan bootstrap. No API key required — the property QR is the credential.
+ * Body: { code: string }
+ * Returns a short-lived scan token bound to the API key assigned on the property code.
+ */
+app.post('/api/v1/access/open', async (req, res) => {
+  const started = Date.now()
+  const rid = requestId()
+  res.setHeader('X-Request-Id', rid)
+  try {
+    const { row, complex } = await resolveAccessCode(req.body?.code)
+    if (!row.apiKeyId) {
+      const err = new Error('This property code has no API key. Assign one in Property Codes.')
+      err.status = 403
+      throw err
+    }
+    const keys = await loadCollection('api_keys')
+    const mapped = keys.find((k) => k.id === row.apiKeyId)
+    if (!mapped || mapped.status !== 'Active') {
+      const err = new Error('The API key on this property code is inactive. Assign a new key in Property Codes.')
+      err.status = 403
+      throw err
+    }
+    await bumpCodeUsage(row)
+    const apiKey = mintAccessScanToken(row.id, mapped)
+    await logApiCall({
+      auth: {
+        apiClientId: mapped.apiClientId,
+        clientName: mapped.clientName,
+        apiKeyId: mapped.id,
+      },
+      method: 'POST',
+      path: '/api/v1/access/open',
+      status: 200,
+      durationMs: Date.now() - started,
+      meta: { requestId: rid, code: row.code, apiKeyId: mapped.id },
+    })
+    return res.json({
+      ok: true,
+      requestId: rid,
+      durationMs: Date.now() - started,
+      apiKey,
+      expiresAt: scanTokenExpiresAt(apiKey),
+      property: propertyAccessPayload(row, complex),
+    })
+  } catch (err) {
+    const status = Number(err?.status) || 500
+    if (status >= 500) console.error(err)
+    await logApiCall({
+      auth: null,
+      method: 'POST',
+      path: '/api/v1/access/open',
+      status,
+      durationMs: Date.now() - started,
+      meta: { error: String(err instanceof Error ? err.message : err), requestId: rid },
+    })
+    return res.status(status).json({
+      error: err instanceof Error ? err.message : String(err),
+      requestId: rid,
+    })
+  }
+})
 
 app.get('/api/v1/hierarchy', (req, res) =>
   withAuth(req, res, 'maps:read', async () => {

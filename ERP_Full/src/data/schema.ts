@@ -288,6 +288,12 @@ export type PropertyCode = {
   label: string
   status: CodeStatus
   expiresAt: string | null
+  /** API key the iOS app receives after scanning this QR. Secret is never stored here. */
+  apiKeyId?: string | null
+  apiClientId?: string | null
+  apiClientName?: string | null
+  keyPrefix?: string | null
+  keyLastFour?: string | null
 }
 
 export type CodeUsage = {

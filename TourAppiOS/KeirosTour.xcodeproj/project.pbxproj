@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXFileReference section */
-		A10000000000000000000001 /* KeirosHelloApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeirosHelloApp.swift; sourceTree = "<group>"; };
+		A10000000000000000000001 /* KeirosTourApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeirosTourApp.swift; sourceTree = "<group>"; };
 		A10000000000000000000002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		A10000000000000000000003 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A10000000000000000000004 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
@@ -20,11 +20,11 @@
 		A1000000000000000000000C /* OnboardingScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingScreens.swift; sourceTree = "<group>"; };
 		A1000000000000000000000D /* ExploreScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExploreScreens.swift; sourceTree = "<group>"; };
 		A1000000000000000000000E /* GuideScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuideScreens.swift; sourceTree = "<group>"; };
-		A10000000000000000000005 /* KeirosHello.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = KeirosHello.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000005 /* KeirosTour.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = KeirosTour.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXBuildFile section */
-		B10000000000000000000001 /* KeirosHelloApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001 /* KeirosHelloApp.swift */; };
+		B10000000000000000000001 /* KeirosTourApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001 /* KeirosTourApp.swift */; };
 		B10000000000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* ContentView.swift */; };
 		B10000000000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000003 /* Assets.xcassets */; };
 		B10000000000000000000004 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000004 /* PrivacyInfo.xcprivacy */; };
@@ -53,15 +53,15 @@
 		C10000000000000000000001 = {
 			isa = PBXGroup;
 			children = (
-				C10000000000000000000002 /* KeirosHello */,
+				C10000000000000000000002 /* KeirosTour */,
 				C10000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
 		};
-		C10000000000000000000002 /* KeirosHello */ = {
+		C10000000000000000000002 /* KeirosTour */ = {
 			isa = PBXGroup;
 			children = (
-				A10000000000000000000001 /* KeirosHelloApp.swift */,
+				A10000000000000000000001 /* KeirosTourApp.swift */,
 				A10000000000000000000002 /* ContentView.swift */,
 				A10000000000000000000006 /* FirebaseConfig.swift */,
 				A10000000000000000000007 /* Models.swift */,
@@ -75,13 +75,13 @@
 				A10000000000000000000003 /* Assets.xcassets */,
 				A10000000000000000000004 /* PrivacyInfo.xcprivacy */,
 			);
-			path = KeirosHello;
+			path = KeirosTour;
 			sourceTree = "<group>";
 		};
 		C10000000000000000000003 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				A10000000000000000000005 /* KeirosHello.app */,
+				A10000000000000000000005 /* KeirosTour.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -89,9 +89,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		D10000000000000000000001 /* KeirosHello */ = {
+		D10000000000000000000001 /* KeirosTour */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = E10000000000000000000005 /* Build configuration list for PBXNativeTarget "KeirosHello" */;
+			buildConfigurationList = E10000000000000000000005 /* Build configuration list for PBXNativeTarget "KeirosTour" */;
 			buildPhases = (
 				D10000000000000000000003 /* Sources */,
 				D10000000000000000000005 /* Frameworks */,
@@ -101,9 +101,9 @@
 			);
 			dependencies = (
 			);
-			name = KeirosHello;
-			productName = KeirosHello;
-			productReference = A10000000000000000000005 /* KeirosHello.app */;
+			name = KeirosTour;
+			productName = KeirosTour;
+			productReference = A10000000000000000000005 /* KeirosTour.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -120,7 +120,7 @@
 					};
 				};
 			};
-			buildConfigurationList = E10000000000000000000006 /* Build configuration list for PBXProject "KeirosHello" */;
+			buildConfigurationList = E10000000000000000000006 /* Build configuration list for PBXProject "KeirosTour" */;
 			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
@@ -133,7 +133,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				D10000000000000000000001 /* KeirosHello */,
+				D10000000000000000000001 /* KeirosTour */,
 			);
 		};
 /* End PBXProject section */
@@ -155,7 +155,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B10000000000000000000001 /* KeirosHelloApp.swift in Sources */,
+				B10000000000000000000001 /* KeirosTourApp.swift in Sources */,
 				B10000000000000000000002 /* ContentView.swift in Sources */,
 				B10000000000000000000006 /* FirebaseConfig.swift in Sources */,
 				B10000000000000000000007 /* Models.swift in Sources */,
@@ -278,7 +278,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		E10000000000000000000005 /* Build configuration list for PBXNativeTarget "KeirosHello" */ = {
+		E10000000000000000000005 /* Build configuration list for PBXNativeTarget "KeirosTour" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				E10000000000000000000001 /* Debug */,
@@ -287,7 +287,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		E10000000000000000000006 /* Build configuration list for PBXProject "KeirosHello" */ = {
+		E10000000000000000000006 /* Build configuration list for PBXProject "KeirosTour" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				E10000000000000000000003 /* Debug */,

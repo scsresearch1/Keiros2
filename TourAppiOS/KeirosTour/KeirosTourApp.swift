@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct KeirosHelloApp: App {
+struct KeirosTourApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()

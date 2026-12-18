@@ -118,6 +118,48 @@ enum FirebaseTour {
     }
 }
 
+enum KeirosApi {
+    static let storedKey = "keiros.apiKey"
+
+    struct OpenResponse: Decodable {
+        let apiKey: String
+        let property: OpenProperty
+    }
+
+    struct OpenProperty: Decodable {
+        let code: String
+        let propertyId: String
+        let name: String
+        let city: String?
+        let state: String?
+        let address: String?
+    }
+
+    static func storedApiKey() -> String {
+        UserDefaults.standard.string(forKey: storedKey) ?? ""
+    }
+
+    static func saveApiKey(_ value: String) {
+        UserDefaults.standard.set(value, forKey: storedKey)
+    }
+
+    static func openAccess(code: String) async throws -> OpenResponse {
+        var request = URLRequest(url: URL(string: "https://keiros-erp-api.onrender.com/api/v1/access/open")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 18
+        request.httpBody = try JSONEncoder().encode(["code": code])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if !(200...299).contains(status) {
+            let payload = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            let message = payload["error"] as? String
+            throw FirebaseError.message(message ?? "Could not open this property code (\(status)).")
+        }
+        return try JSONDecoder().decode(OpenResponse.self, from: data)
+    }
+}
+
 enum FirebaseError: LocalizedError {
     case message(String)
     var errorDescription: String? {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 're
 import { QrCode } from 'lucide-react'
 import type { PageId } from '../app/nav'
 import type {
+  ApiKey,
   CodeUsage,
   MapDownload,
   MapVersion,
@@ -10,6 +11,12 @@ import type {
   SessionStatus,
 } from '../data/erpData'
 import { useEntityMap, useErpData } from '../data/ErpDataProvider'
+import {
+  bindApiKey,
+  formatKeyLabel,
+  issuePropertyAppKey,
+  reuseKeyForProperty,
+} from '../lib/propertyAccessKeys'
 import { calendarYear } from '../time/clock'
 import { useLocationClock } from '../time/LocationClockProvider'
 import { PropertyCodeQr } from '../ui/PropertyCodeQr'
@@ -124,30 +131,78 @@ function makeCode(propertyName: string, year: number) {
 
 /* ─── Property Codes ─── */
 export function PropertyCodesPage({ onNavigate }: PageProps) {
-  const { data, upsert, logAudit } = useErpData()
+  const { data, upsert, remove, logAudit } = useErpData()
   const entityMap = useEntityMap()
   const codes = data.propertyCodes
   const usage = data.codeUsage
+  const keys = data.apiKeys
+  const clients = data.apiClients
+  const organizations = data.organizations
   const propertyNames = useMemo(() => data.siteProperties.map((p) => p.name), [data.siteProperties])
+  const activeKeys = useMemo(() => keys.filter((key) => key.status === 'Active'), [keys])
   const [state, setState] = useState('All')
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState('')
   const [creating, setCreating] = useState(false)
+  const [editingId, setEditingId] = useState('')
   const [notice, setNotice] = useState('')
   const [draftCode, setDraftCode] = useState('')
+  const [assigning, setAssigning] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const [form, setForm] = useState({
     propertyName: '',
     label: 'Visitor Access',
     expiresAt: '2027-01-01',
     noExpiry: false,
+    keyMode: 'auto' as 'auto' | 'existing' | 'new',
+    apiKeyId: '',
   })
 
   const formPropertyName = form.propertyName || propertyNames[0] || ''
+  const formOpen = creating || Boolean(editingId)
   const { timeZone } = useLocationClock()
 
   useEffect(() => {
     if (creating) setDraftCode(makeCode(formPropertyName || 'KEIROS', calendarYear(new Date(), timeZone)))
   }, [creating, formPropertyName, timeZone])
+
+  function resetKeyForm() {
+    setForm({
+      propertyName: '',
+      label: 'Visitor Access',
+      expiresAt: '2027-01-01',
+      noExpiry: false,
+      keyMode: 'auto',
+      apiKeyId: '',
+    })
+  }
+
+  function startCreate() {
+    setEditingId('')
+    resetKeyForm()
+    setCreating(true)
+  }
+
+  function startEdit(code: PropertyCode) {
+    setCreating(false)
+    setSelected(code.id)
+    setDraftCode(code.code)
+    setForm({
+      propertyName: code.propertyName,
+      label: code.label,
+      expiresAt: code.expiresAt ?? '2027-01-01',
+      noExpiry: !code.expiresAt,
+      keyMode: code.apiKeyId ? 'existing' : 'auto',
+      apiKeyId: code.apiKeyId ?? '',
+    })
+    setEditingId(code.id)
+  }
+
+  function cancelForm() {
+    setCreating(false)
+    setEditingId('')
+    resetKeyForm()
+  }
 
   const shown = codes.filter(
     (code) =>
@@ -194,13 +249,53 @@ export function PropertyCodesPage({ onNavigate }: PageProps) {
     )
   }
 
-  function createCode(event: FormEvent) {
+  async function resolveBoundKey(propertyId: string, propertyName: string) {
+    if (form.keyMode === 'existing') {
+      const key = activeKeys.find((row) => row.id === form.apiKeyId)
+      if (!key) throw new Error('Select an active API key.')
+      return key
+    }
+    if (form.keyMode === 'auto') {
+      const reused = reuseKeyForProperty(codes, keys, propertyId)
+      if (reused) return reused
+    }
+    const property =
+      entityMap.sitePropertyByName[propertyName] ??
+      data.siteProperties.find((row) => row.id === propertyId)
+    if (!property) throw new Error('Unknown property.')
+    const issued = await issuePropertyAppKey({
+      property,
+      clients,
+      keys,
+      organizations,
+      nextClientId: nextId('ac', clients),
+      nextKeyId: nextId('ak', keys),
+    })
+    if (issued.createdClient) await upsert('apiClients', issued.client)
+    await upsert('apiKeys', issued.key)
+    await logAudit({
+      actorUserId: null,
+      actor: 'ERP User',
+      action: 'api_key.create',
+      target: `${issued.key.id} · ${propertyName} iOS`,
+    })
+    return issued.key
+  }
+
+  async function createCode(event: FormEvent) {
     event.preventDefault()
     const id = nextId('pc', codes)
     const code = draftCode
     const prop = entityMap.sitePropertyByName[formPropertyName]
     if (!prop) {
       flash(setNotice, 'Unknown property.')
+      return
+    }
+    let key: ApiKey
+    try {
+      key = await resolveBoundKey(prop.id, prop.name)
+    } catch (err) {
+      flash(setNotice, err instanceof Error ? err.message : 'Could not assign an API key.')
       return
     }
     const item: PropertyCode = {
@@ -211,21 +306,134 @@ export function PropertyCodesPage({ onNavigate }: PageProps) {
       label: form.label.trim() || 'Access',
       status: 'Active',
       expiresAt: form.noExpiry ? null : form.expiresAt || null,
+      ...bindApiKey(key),
     }
     setSelected(id)
     setCreating(false)
+    setEditingId('')
     void persist(
       upsert('propertyCodes', item).then(() =>
         logAudit({
           actorUserId: null,
           actor: 'ERP User',
           action: 'Access code generated',
+          target: `${item.propertyName} · ${item.code} · ${key.prefix}`,
+        }),
+      ),
+      setNotice,
+      `Generated ${code} with ${formatKeyLabel(key)}.`,
+    )
+  }
+
+  async function saveEdit(event: FormEvent) {
+    event.preventDefault()
+    const existing = codes.find((row) => row.id === editingId)
+    if (!existing) {
+      flash(setNotice, 'Select a code to edit.')
+      return
+    }
+    const prop = entityMap.sitePropertyByName[formPropertyName]
+    if (!prop) {
+      flash(setNotice, 'Unknown property.')
+      return
+    }
+    const nextCode = draftCode.trim().toUpperCase().replace(/\s+/g, '-')
+    if (!nextCode) {
+      flash(setNotice, 'Code is required.')
+      return
+    }
+    if (codes.some((row) => row.id !== existing.id && row.code.toUpperCase() === nextCode)) {
+      flash(setNotice, 'That code is already in use.')
+      return
+    }
+    const keepCurrentKey =
+      Boolean(existing.apiKeyId) &&
+      (form.keyMode === 'auto' || (form.keyMode === 'existing' && form.apiKeyId === existing.apiKeyId))
+    let bound = {
+      apiKeyId: existing.apiKeyId ?? null,
+      apiClientId: existing.apiClientId ?? null,
+      apiClientName: existing.apiClientName ?? null,
+      keyPrefix: existing.keyPrefix ?? null,
+      keyLastFour: existing.keyLastFour ?? null,
+    }
+    if (!keepCurrentKey) {
+      try {
+        const key = await resolveBoundKey(prop.id, prop.name)
+        bound = bindApiKey(key)
+      } catch (err) {
+        flash(setNotice, err instanceof Error ? err.message : 'Could not assign an API key.')
+        return
+      }
+    }
+    const item: PropertyCode = {
+      ...existing,
+      propertyId: prop.id,
+      propertyName: prop.name,
+      code: nextCode,
+      label: form.label.trim() || 'Access',
+      expiresAt: form.noExpiry ? null : form.expiresAt || null,
+      ...bound,
+    }
+    setEditingId('')
+    setCreating(false)
+    void persist(
+      upsert('propertyCodes', item).then(() =>
+        logAudit({
+          actorUserId: null,
+          actor: 'ERP User',
+          action: 'Access code updated',
           target: `${item.propertyName} · ${item.code}`,
         }),
       ),
       setNotice,
-      `Generated ${code} with QR.`,
+      `Updated ${item.code}.`,
     )
+  }
+
+  async function deleteCode(code: PropertyCode) {
+    if (!window.confirm(`Delete ${code.code} permanently? Scans for this code are removed too.`)) return
+    setDeleting(true)
+    const related = usage.filter((row) => row.propertyCodeId === code.id || row.code === code.code)
+    try {
+      await remove('propertyCodes', code.id)
+      await Promise.all(related.map((row) => remove('codeUsage', row.id)))
+      await logAudit({
+        actorUserId: null,
+        actor: 'ERP User',
+        action: 'Access code deleted',
+        target: `${code.propertyName} · ${code.code}`,
+      })
+      if (selected === code.id) setSelected('')
+      if (editingId === code.id) setEditingId('')
+      flash(setNotice, `${code.code} deleted.`)
+    } catch {
+      flash(setNotice, 'Removed locally — Firestore sync failed.')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  async function assignKeyToCode(code: PropertyCode) {
+    setAssigning(true)
+    try {
+      const key = await resolveBoundKey(code.propertyId, code.propertyName)
+      await persist(
+        upsert('propertyCodes', { ...code, ...bindApiKey(key) }).then(() =>
+          logAudit({
+            actorUserId: null,
+            actor: 'ERP User',
+            action: 'Access code API key assigned',
+            target: `${code.propertyName} · ${code.code} · ${key.prefix}`,
+          }),
+        ),
+        setNotice,
+        `Assigned ${formatKeyLabel(key)}.`,
+      )
+    } catch (err) {
+      flash(setNotice, err instanceof Error ? err.message : 'Could not assign an API key.')
+    } finally {
+      setAssigning(false)
+    }
   }
 
   function exportCsv() {
@@ -250,15 +458,17 @@ export function PropertyCodesPage({ onNavigate }: PageProps) {
         title="Property Codes"
         subtitle="Mobile access codes and expiry."
         actions={
-          <button type="button" className="k-btn k-btn--primary" onClick={() => setCreating(true)}>
+          <button type="button" className="k-btn k-btn--primary" onClick={startCreate}>
             Generate code
           </button>
         }
       />
       <HelpNote title="Property codes">
         Each code generates a scannable HTTPS QR (`https://keiros.ai/access?propertyId=…&code=…`)
-        with the Keiros logo. The Tour App camera reads the property ID from that link. Print or
-        download for lobbies and desks. Revoke immediately if leaked.
+        with the Keiros logo. Generating a code maps an existing API key or issues a new iOS App
+        key so visitors never type a secret. The iOS app calls the scan endpoint and receives a
+        short-lived session. Edit a code to change property, label, expiry, or API key. Delete
+        removes it completely. Revoke if leaked without deleting the record.
       </HelpNote>
       <KpiRow
         items={[
@@ -285,9 +495,9 @@ export function PropertyCodesPage({ onNavigate }: PageProps) {
         </button>
       </Toolbar>
 
-      {creating ? (
-        <Panel title="Generate access code">
-          <form onSubmit={createCode}>
+      {formOpen ? (
+        <Panel title={editingId ? 'Edit access code' : 'Generate access code'}>
+          <form onSubmit={(event) => void (editingId ? saveEdit(event) : createCode(event))}>
             <div className="k-two-col">
               <div>
                 <FormGrid>
@@ -300,6 +510,13 @@ export function PropertyCodesPage({ onNavigate }: PageProps) {
                         <option key={name}>{name}</option>
                       ))}
                     </select>
+                  </Field>
+                  <Field label="Code">
+                    <input
+                      value={draftCode}
+                      onChange={(e) => setDraftCode(e.target.value.toUpperCase())}
+                      required
+                    />
                   </Field>
                   <Field label="Label">
                     <input
@@ -324,12 +541,43 @@ export function PropertyCodesPage({ onNavigate }: PageProps) {
                     />
                     No expiry
                   </label>
+                  <Field label="API key">
+                    <select
+                      value={form.keyMode}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          keyMode: e.target.value as 'auto' | 'existing' | 'new',
+                        }))
+                      }
+                    >
+                      <option value="auto">Auto — reuse this property’s key, or create one</option>
+                      <option value="existing">Use an existing API key</option>
+                      <option value="new">Create a new iOS App key</option>
+                    </select>
+                  </Field>
+                  {form.keyMode === 'existing' ? (
+                    <Field label="Existing key">
+                      <select
+                        value={form.apiKeyId}
+                        onChange={(e) => setForm((f) => ({ ...f, apiKeyId: e.target.value }))}
+                        required
+                      >
+                        <option value="">Select a key</option>
+                        {activeKeys.map((key) => (
+                          <option key={key.id} value={key.id}>
+                            {formatKeyLabel(key)}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  ) : null}
                 </FormGrid>
                 <ActionBar>
                   <button type="submit" className="k-btn k-btn--primary">
-                    Generate
+                    {editingId ? 'Save changes' : 'Generate with API key'}
                   </button>
-                  <button type="button" className="k-btn k-btn--ghost" onClick={() => setCreating(false)}>
+                  <button type="button" className="k-btn k-btn--ghost" onClick={cancelForm}>
                     Cancel
                   </button>
                 </ActionBar>
@@ -353,9 +601,15 @@ export function PropertyCodesPage({ onNavigate }: PageProps) {
               <EmptyHint text="No codes match." />
             ) : (
               <DataTable
-                columns={['QR', 'Property', 'Code', 'Label', 'State', 'Expires', 'Usage', '']}
+                columns={['QR', 'Property', 'Code', 'Label', 'State', 'API key', 'Expires', 'Usage', '']}
                 rows={shown.map((code) => {
                   const row = usageForCodeIn(usage, code)
+                  const mapped = keys.find((key) => key.id === code.apiKeyId)
+                  const keyLabel = code.apiKeyId
+                    ? mapped
+                      ? formatKeyLabel(mapped)
+                      : `${code.keyPrefix || 'Key'} (missing)`
+                    : 'None'
                   return [
                     <PropertyCodeQrThumb
                       key={`qr-${code.id}`}
@@ -370,16 +624,28 @@ export function PropertyCodesPage({ onNavigate }: PageProps) {
                     </code>,
                     code.label,
                     <Status key={`s-${code.id}`} value={code.status} />,
+                    keyLabel,
                     code.expiresAt ?? 'Never',
                     row?.scans.toLocaleString() ?? '0',
-                    <button
-                      key={`o-${code.id}`}
-                      type="button"
-                      className="k-link-btn"
-                      onClick={() => setSelected(code.id)}
-                    >
-                      Open
-                    </button>,
+                    <span key={`o-${code.id}`} className="k-row-actions">
+                      <button
+                        type="button"
+                        className="k-link-btn"
+                        onClick={() => setSelected(code.id)}
+                      >
+                        Open
+                      </button>
+                      <button
+                        type="button"
+                        className="k-link-btn"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          startEdit(code)
+                        }}
+                      >
+                        Edit
+                      </button>
+                    </span>,
                   ]
                 })}
               />
@@ -414,17 +680,92 @@ export function PropertyCodesPage({ onNavigate }: PageProps) {
                     <span>Scans</span>
                     <strong>{usageForCodeIn(usage, current)?.scans.toLocaleString() ?? '0'}</strong>
                   </div>
+                  <div>
+                    <span>API key</span>
+                    <strong>
+                      {current.apiKeyId
+                        ? formatKeyLabel(
+                            keys.find((key) => key.id === current.apiKeyId) ?? {
+                              id: current.apiKeyId,
+                              apiClientId: current.apiClientId || '',
+                              clientName: current.apiClientName || 'API client',
+                              prefix: current.keyPrefix || 'keiros_',
+                              lastFour: current.keyLastFour,
+                              scopes: '',
+                              lastUsed: '—',
+                              status: 'Active',
+                            },
+                          )
+                        : 'Not assigned'}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>Key state</span>
+                    <Status
+                      value={
+                        !current.apiKeyId
+                          ? 'None'
+                          : (keys.find((key) => key.id === current.apiKeyId)?.status ?? 'Missing')
+                      }
+                    />
+                  </div>
                 </div>
+                <Field label="Map existing key">
+                  <select
+                    value={form.apiKeyId}
+                    onChange={(e) =>
+                      setForm((f) => ({
+                        ...f,
+                        apiKeyId: e.target.value,
+                        keyMode: e.target.value ? 'existing' : 'auto',
+                      }))
+                    }
+                  >
+                    <option value="">Auto — reuse this property’s key, or create one</option>
+                    {activeKeys.map((key) => (
+                      <option key={key.id} value={key.id}>
+                        {formatKeyLabel(key)}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
                 <ActionBar>
+                  <button type="button" className="k-btn k-btn--primary" onClick={() => startEdit(current)}>
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    className="k-btn k-btn--ghost"
+                    disabled={assigning}
+                    onClick={() => {
+                      void assignKeyToCode(current)
+                    }}
+                  >
+                    {assigning
+                      ? 'Assigning…'
+                      : current.apiKeyId
+                        ? 'Reassign API key'
+                        : 'Assign API key'}
+                  </button>
                   {current.status === 'Active' ? (
-                    <button type="button" className="k-btn k-btn--danger" onClick={() => revoke(current.id)}>
+                    <button type="button" className="k-btn k-btn--ghost" onClick={() => revoke(current.id)}>
                       Revoke
                     </button>
                   ) : (
-                    <button type="button" className="k-btn k-btn--primary" onClick={() => reactivate(current.id)}>
+                    <button type="button" className="k-btn k-btn--ghost" onClick={() => reactivate(current.id)}>
                       Reactivate
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className="k-btn k-btn--danger"
+                    disabled={deleting}
+                    onClick={() => {
+                      void deleteCode(current)
+                    }}
+                  >
+                    {deleting ? 'Deleting…' : 'Delete'}
+                  </button>
                   <button
                     type="button"
                     className="k-btn k-btn--ghost"

@@ -65,7 +65,7 @@ jobs:
           from pathlib import Path
           api = os.environ.get("FIREBASE_API_KEY", "").replace("\\", "\\\\").replace('"', '\\"')
           project = os.environ.get("FIREBASE_PROJECT_ID", "").replace("\\", "\\\\").replace('"', '\\"')
-          Path("TourAppiOS/KeirosHello/FirebaseConfig.swift").write_text(
+          Path("TourAppiOS/KeirosTour/FirebaseConfig.swift").write_text(
               "enum FirebaseConfig {\n"
               f'    static let apiKey = "{api}"\n'
               f'    static let projectId = "{project}"\n'
@@ -77,11 +77,11 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild \
-            -project TourAppiOS/KeirosHello.xcodeproj \
-            -scheme KeirosHello \
+            -project TourAppiOS/KeirosTour.xcodeproj \
+            -scheme KeirosTour \
             -configuration Release \
             -destination "generic/platform=iOS" \
-            -archivePath "$RUNNER_TEMP/KeirosHello.xcarchive" \
+            -archivePath "$RUNNER_TEMP/KeirosTour.xcarchive" \
             CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
             archive
 
@@ -122,7 +122,7 @@ jobs:
           pathlib.Path(os.environ["RUNNER_TEMP"], "ExportOptions.plist").write_text(plist.strip() + "\n")
           PY
           xcodebuild -exportArchive \
-            -archivePath "$RUNNER_TEMP/KeirosHello.xcarchive" \
+            -archivePath "$RUNNER_TEMP/KeirosTour.xcarchive" \
             -exportPath "$RUNNER_TEMP/export" \
             -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
           find "$RUNNER_TEMP/export" -name "*.ipa" -print
@@ -141,6 +141,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: keiros-hello-ipa
+          name: keiros-tour-ipa
           path: ${{ runner.temp }}/export/*.ipa
           retention-days: 7

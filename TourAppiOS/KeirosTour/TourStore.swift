@@ -14,6 +14,7 @@ struct TourUiState {
     var scannedPropertyId: String = ""
     var firebaseNote: String = ""
     var codeError: String?
+    var apiKey: String = KeirosApi.storedApiKey()
     var busy: Bool = false
     var property: PropertyMeta?
     var tour: PropertyTour = DemoTour.pack
@@ -103,7 +104,7 @@ final class TourStore: ObservableObject {
 
     func onQrScanned(_ raw: String) {
         let scan = DemoTour.parseScan(raw)
-        if scan.propertyId.isEmpty {
+        if scan.propertyId.isEmpty && scan.code.isEmpty {
             state.codeError = "This QR has no property ID."
             return
         }
@@ -113,29 +114,57 @@ final class TourStore: ObservableObject {
         openProperty(scan.propertyId, code: scan.code, propertyName: scan.propertyName)
     }
 
+    private func openFromCode(_ code: String) async -> PropertyMeta? {
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return nil }
+        do {
+            let opened = try await KeirosApi.openAccess(code: trimmed)
+            KeirosApi.saveApiKey(opened.apiKey)
+            state.apiKey = opened.apiKey
+            return PropertyMeta(
+                code: opened.property.code,
+                propertyId: opened.property.propertyId,
+                name: opened.property.name,
+                city: opened.property.city ?? "",
+                state: opened.property.state ?? "",
+                address: opened.property.address ?? "",
+                buildings: 1
+            )
+        } catch {
+            state.codeError = error.localizedDescription
+            return nil
+        }
+    }
+
     func validateCode() {
         let raw = state.code
         let scannedId = state.scannedPropertyId
         state.busy = true
         state.codeError = nil
         Task {
+            let opened = await openFromCode(raw)
+            if opened == nil && state.codeError != nil {
+                state.busy = false
+                return
+            }
             try? await Task.sleep(nanoseconds: 400_000_000)
             let knownLocal = DemoTour.propertyForId(scannedId) ?? DemoTour.propertyFor(raw)
             var live: PropertyMeta?
             do {
-                let id = scannedId.isEmpty ? (knownLocal?.propertyId ?? "") : scannedId
+                let id = scannedId.isEmpty ? (opened?.propertyId ?? knownLocal?.propertyId ?? "") : scannedId
                 live = try await FirebaseTour.lookup(id)
             } catch {
                 state.firebaseNote = error.localizedDescription
             }
-            let known = live ?? knownLocal
+            let known = opened ?? live ?? knownLocal
             state.busy = false
             if known == nil && scannedId.isEmpty {
-                state.codeError = "Invalid or inactive property code."
+                state.codeError = state.codeError ?? "Invalid or inactive property code."
             } else if let known {
                 state.property = known
                 state.scannedPropertyId = known.propertyId
-                if live != nil { state.firebaseNote = "Loaded from Firebase" }
+                if opened != nil { state.firebaseNote = "API key assigned from property code" }
+                else if live != nil { state.firebaseNote = "Loaded from Firebase" }
                 state.step = .validating
             } else {
                 state.scannedPropertyId = scannedId
@@ -150,22 +179,28 @@ final class TourStore: ObservableObject {
         state.codeError = nil
         state.firebaseNote = ""
         Task {
+            let opened = await openFromCode(code)
+            if opened == nil && !code.isEmpty && state.codeError != nil {
+                state.busy = false
+                return
+            }
             var live: PropertyMeta?
-            do { live = try await FirebaseTour.lookup(propertyId) }
+            do { live = try await FirebaseTour.lookup(opened?.propertyId ?? propertyId) }
             catch { state.firebaseNote = error.localizedDescription }
             var map: PropertyTour?
-            do { map = try await FirebaseTour.loadMap(propertyId) }
+            do { map = try await FirebaseTour.loadMap(opened?.propertyId ?? propertyId) }
             catch { state.firebaseNote = error.localizedDescription }
-            let known = live ?? DemoTour.propertyForId(propertyId)
+            let known = opened ?? live ?? DemoTour.propertyForId(propertyId)
             let property = known ?? PropertyMeta(
                 code: code.isEmpty ? propertyId : code,
                 propertyId: propertyId,
                 name: propertyName.isEmpty ? "Property \(propertyId)" : propertyName,
                 city: "", state: "", address: "", buildings: 1
             )
-            let loaded = map ?? (propertyId == DemoTour.pack.propertyId ? DemoTour.pack : nil)
+            let loaded = map ?? (property.propertyId == DemoTour.pack.propertyId ? DemoTour.pack : nil)
             let note: String
-            if live != nil && map != nil { note = "Loaded from Firebase" }
+            if opened != nil { note = "API key assigned from property code" }
+            else if live != nil && map != nil { note = "Loaded from Firebase" }
             else if map != nil { note = "Map loaded from Firebase" }
             else if !state.firebaseNote.isEmpty { note = state.firebaseNote }
             else { note = "Firebase had no map for this property." }
@@ -175,7 +210,7 @@ final class TourStore: ObservableObject {
                 assignTour(loaded)
                 state.selectedFloorId = loaded.floors.first?.id ?? state.selectedFloorId
             }
-            state.scannedPropertyId = propertyId
+            state.scannedPropertyId = property.propertyId
             state.code = property.code
             state.firebaseNote = note
             state.step = .validating

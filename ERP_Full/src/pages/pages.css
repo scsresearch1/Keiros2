@@ -611,6 +611,7 @@ button.k-map-pin.is-selected {
 
 .k-code-detail .k-action-bar {
   margin-top: 0;
+  flex-wrap: wrap;
 }
 
 /* Legacy QR card styles kept for safety; branded pass lives in PropertyCodeQr.css */
