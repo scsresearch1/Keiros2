@@ -6,7 +6,7 @@ on:
 jobs:
   testflight:
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -55,6 +55,18 @@ jobs:
           cp "$RUNNER_TEMP/profile.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID.mobileprovision"
           echo "Installed profile $UUID"
 
+      - name: Write map config
+        env:
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GOOGLE_MAPS_API_KEY}" ]; then
+            echo "Missing GitHub secret GOOGLE_MAPS_API_KEY" >&2
+            exit 1
+          fi
+          mkdir -p TourAppiOS/Config
+          printf 'GOOGLE_MAPS_API_KEY = %s\nKEIROS_API_BASE = https://keiros-erp-api.onrender.com\n' "$GOOGLE_MAPS_API_KEY" > TourAppiOS/Config/Secrets.xcconfig
+
       - name: Write Firebase config
         env:
           FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
@@ -73,6 +85,15 @@ jobs:
           )
           PY
 
+      - name: Resolve Swift packages
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -resolvePackageDependencies \
+            -project TourAppiOS/KeirosTour.xcodeproj \
+            -scheme KeirosTour \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData"
+
       - name: Archive
         run: |
           set -euo pipefail
@@ -81,8 +102,10 @@ jobs:
             -scheme KeirosTour \
             -configuration Release \
             -destination "generic/platform=iOS" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -archivePath "$RUNNER_TEMP/KeirosTour.xcarchive" \
             CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
+            -skipPackagePluginValidation \
             archive
 
       - name: Export IPA
