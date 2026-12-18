@@ -208,6 +208,11 @@ jobs:
                       return response.status, json.load(response)
               except urllib.error.HTTPError as error:
                   detail = error.read().decode()
+                  if "REQUIRED_AGREEMENTS_MISSING_OR_EXPIRED" in detail:
+                      raise SystemExit(
+                          "Apple is blocking a new TestFlight app until the Account Holder signs the "
+                          "App Store agreement: https://appstoreconnect.apple.com/business"
+                      )
                   raise SystemExit(f"App Store Connect {method} {path} failed ({error.code}): {detail}")
 
           query = urllib.parse.urlencode({"filter[bundleId]": "com.keiros.tenantapp", "limit": "1"})
