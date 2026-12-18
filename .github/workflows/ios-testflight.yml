@@ -158,9 +158,64 @@ jobs:
           set -euo pipefail
           IPA="$(find "$RUNNER_TEMP/export" -name "*.ipa" | head -n 1)"
           test -n "$IPA"
-          if ! xcrun altool --upload-app --type ios --file "$IPA" --apiKey "$KEY_ID" --apiIssuer "$ISSUER_ID"; then
-            xcrun iTMSTransporter -m upload -assetFile "$IPA" -apiKey "$KEY_ID" -apiIssuer "$ISSUER_ID" -v informational
-          fi
+          python3 -m pip install --quiet PyJWT cryptography
+          python3 - <<'PY'
+          import json, os, time, urllib.error, urllib.parse, urllib.request
+          import jwt
+
+          key_id = os.environ["KEY_ID"]
+          issuer = os.environ["ISSUER_ID"]
+          key_path = os.path.expanduser(f"~/private_keys/AuthKey_{key_id}.p8")
+          token = jwt.encode(
+              {"iss": issuer, "exp": int(time.time()) + 900, "aud": "appstoreconnect-v1"},
+              open(key_path).read(),
+              algorithm="ES256",
+              headers={"kid": key_id, "typ": "JWT"},
+          )
+          headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+          def request(method, path, body=None):
+              data = None if body is None else json.dumps(body).encode()
+              req = urllib.request.Request(
+                  "https://api.appstoreconnect.apple.com" + path,
+                  data=data,
+                  headers=headers,
+                  method=method,
+              )
+              try:
+                  with urllib.request.urlopen(req) as response:
+                      return response.status, json.load(response)
+              except urllib.error.HTTPError as error:
+                  detail = error.read().decode()
+                  raise SystemExit(f"App Store Connect {method} {path} failed ({error.code}): {detail}")
+
+          query = urllib.parse.urlencode({"filter[bundleId]": "com.keiros.tenantapp", "limit": "1"})
+          _, listed = request("GET", f"/v1/apps?{query}")
+          if listed.get("data"):
+              print(f"App Store Connect app {listed['data'][0]['id']} already exists")
+          else:
+              bundle_query = urllib.parse.urlencode({"filter[identifier]": "com.keiros.tenantapp", "limit": "1"})
+              _, bundles = request("GET", f"/v1/bundleIds?{bundle_query}")
+              if not bundles.get("data"):
+                  raise SystemExit("Bundle id com.keiros.tenantapp is not registered with Apple.")
+              _, created = request("POST", "/v1/apps", {
+                  "data": {
+                      "type": "apps",
+                      "attributes": {
+                          "name": "Keiros Tour",
+                          "primaryLocale": "en-US",
+                          "sku": "keiros-tenant-ios",
+                      },
+                      "relationships": {
+                          "bundleId": {
+                              "data": {"type": "bundleIds", "id": bundles["data"][0]["id"]}
+                          }
+                      },
+                  }
+              })
+              print(f"Created App Store Connect app {created['data']['id']}")
+          PY
+          xcrun altool --upload-app --type ios --file "$IPA" --apiKey "$KEY_ID" --apiIssuer "$ISSUER_ID"
 
       - uses: actions/upload-artifact@v4
         with:
