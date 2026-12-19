@@ -78,6 +78,13 @@ final class VisitStore: ObservableObject {
         return plan.steps[stepIndex]
     }
 
+    var guideStep: NavStep? {
+        guard let plan else { return nil }
+        if campus { return currentStep }
+        if let step = currentStep, step.phase != "indoor" { return step }
+        return plan.steps.first { $0.phase != "indoor" } ?? currentStep
+    }
+
     init() {
         let defaults = UserDefaults.standard
         visitorId = defaults.string(forKey: "keiros.visitor.id") ?? ""
@@ -692,7 +699,7 @@ final class VisitStore: ObservableObject {
     }
 
     private func speakCurrent(force: Bool) {
-        guard let line = currentStep?.instruction, !line.isEmpty else { return }
+        guard let line = guideStep?.instruction, !line.isEmpty else { return }
         speak(line, force: force)
     }
 

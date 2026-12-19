@@ -247,7 +247,13 @@ struct TripScreen: View {
                 .foregroundStyle(.white)
                 .padding(24)
         } else if let plan = store.plan {
-            GoogleRouteMap(path: plan.path, destination: plan.destination, sessionId: plan.sessionId)
+            GoogleRouteMap(
+                path: plan.path,
+                destination: plan.destination,
+                sessionId: plan.sessionId,
+                userLatitude: store.userFix?.coordinate.latitude,
+                userLongitude: store.userFix?.coordinate.longitude
+            )
                 .ignoresSafeArea()
         } else {
             ProgressView().tint(.white)
@@ -405,13 +411,14 @@ struct TripScreen: View {
 
     private var card: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(store.currentStep?.instruction ?? "Starting the route")
+            Text(store.guideStep?.instruction ?? "Starting the route")
                 .font(.title3.bold())
                 .foregroundStyle(.white)
             HStack {
                 meta(distanceText)
                 meta(etaText)
-                meta(store.plan?.traffic ?? "")
+                meta(store.travelMode == "drive" ? "Drive" : "Walk")
+                meta(store.plan?.traffic == "Pedestrian" ? "" : (store.plan?.traffic ?? ""))
             }
             if let weather = store.plan?.weather, !weather.isEmpty {
                 Text(weatherLine(weather)).font(.subheadline).foregroundStyle(KeirosColor.secondary)
