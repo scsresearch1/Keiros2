@@ -42,8 +42,11 @@ struct PropertyHit: Identifiable, Equatable, Codable {
     var id: String { propertyId }
 
     var placeLine: String {
-        let line = [address, city].filter { !$0.isEmpty }.joined(separator: ", ")
-        return line.isEmpty ? "Mapped property" : line
+        let street = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let town = city.trimmingCharacters(in: .whitespacesAndNewlines)
+        if street.isEmpty { return town.isEmpty ? "Mapped property" : town }
+        if town.isEmpty || street.localizedCaseInsensitiveContains(town) { return street }
+        return "\(street), \(town)"
     }
 }
 
@@ -110,6 +113,16 @@ struct NavStep: Identifiable, Equatable {
     var stopId: String
     var floorLabel: String
     var floorId: String = ""
+    var stopName: String = ""
+    var indoorKind: String = ""
+    var maneuver: String = ""
+    var title: String = ""
+}
+
+struct CampusPoint: Equatable {
+    var name: String
+    var latitude: Double
+    var longitude: Double
 }
 
 struct NavPlan: Equatable {
@@ -120,8 +133,11 @@ struct NavPlan: Equatable {
     var weather: String
     var temperatureF: Double?
     var path: [CLLocationCoordinate2D]
+    var insidePath: [CLLocationCoordinate2D]
+    var campusPoints: [CampusPoint]
     var steps: [NavStep]
     var entrance: CLLocationCoordinate2D?
+    var origin: CLLocationCoordinate2D
     var destinationName: String
     var destination: CLLocationCoordinate2D
 
@@ -309,22 +325,46 @@ enum KeirosClient {
         let destination = object["destination"] as? [String: Any] ?? [:]
         let entrance = object["entrance"] as? [String: Any] ?? outdoor["entrance"] as? [String: Any] ?? [:]
         let journey = object["journey"] as? [String: Any] ?? [:]
-        let steps = (journey["steps"] as? [[String: Any]] ?? []).enumerated().map { index, row in
-            NavStep(
-                id: JSONValue.string(row["id"]).isEmpty ? "step-\(index)" : JSONValue.string(row["id"]),
-                phase: JSONValue.string(row["phase"]),
-                instruction: JSONValue.string(row["instruction"]),
-                latitude: JSONValue.double(row["latitude"]) ?? 0,
-                longitude: JSONValue.double(row["longitude"]) ?? 0,
-                distanceM: JSONValue.double(row["distanceM"]) ?? 0,
-                stopId: JSONValue.string(row["stopId"]),
-                floorLabel: JSONValue.string(row["floorLabel"]),
-                floorId: JSONValue.string(row["floorId"])
-            )
-        }
+        let steps = DemoJourney.prepare((journey["steps"] as? [[String: Any]] ?? []).enumerated().map { index, row in
+            navStep(row, fallbackId: "step-\(index)")
+        })
         let destLat = JSONValue.double(destination["latitude"]) ?? 0
         let destLng = JSONValue.double(destination["longitude"]) ?? 0
-        let path = coordinates(from: outdoor["geometry"])
+        let originRow = object["origin"] as? [String: Any] ?? [:]
+        let originLat = JSONValue.double(originRow["latitude"])
+        let originLng = JSONValue.double(originRow["longitude"])
+        var path = coordinates(from: outdoor["geometry"])
+        let walk = object["walk"] as? [String: Any] ?? outdoor["walk"] as? [String: Any] ?? [:]
+        let walkPath = coordinates(from: walk["geometry"])
+        if path.count <= 1, walkPath.count > 1 { path = walkPath }
+        let inside = object["insideRoute"] as? [String: Any] ?? [:]
+        let insideStops = inside["stops"] as? [[String: Any]] ?? []
+        let insidePath = insideStops.compactMap { row -> CLLocationCoordinate2D? in
+            guard let lat = JSONValue.double(row["latitude"]), let lng = JSONValue.double(row["longitude"]) else { return nil }
+            if abs(lat) > 90 || abs(lng) > 180 || (lat == 0 && lng == 0) { return nil }
+            return CLLocationCoordinate2D(latitude: lat, longitude: lng)
+        }
+        let indoor = object["indoor"] as? [String: Any] ?? [:]
+        let indoorExit = indoor["exit"] as? [String: Any] ?? [:]
+        let map3d = object["map3d"] as? [String: Any] ?? [:]
+        var campusPoints: [CampusPoint] = []
+        for rows in [
+            insideStops,
+            indoor["stops"] as? [[String: Any]] ?? [],
+            indoorExit["stops"] as? [[String: Any]] ?? [],
+            map3d["locations"] as? [[String: Any]] ?? [],
+            map3d["routeStops"] as? [[String: Any]] ?? [],
+            map3d["exitRouteStops"] as? [[String: Any]] ?? [],
+        ] {
+            campusPoints.append(contentsOf: campusPointsFrom(rows))
+        }
+        for step in steps where step.phase == "indoor" {
+            campusPoints.append(CampusPoint(
+                name: step.stopName.isEmpty ? "mapped point" : step.stopName,
+                latitude: step.latitude,
+                longitude: step.longitude
+            ))
+        }
         let entranceLat = JSONValue.double(entrance["latitude"])
         let entranceLng = JSONValue.double(entrance["longitude"])
         return NavPlan(
@@ -335,10 +375,44 @@ enum KeirosClient {
             weather: JSONValue.string(weather["summary"]),
             temperatureF: JSONValue.double(weather["temperatureF"]),
             path: path.isEmpty ? [CLLocationCoordinate2D(latitude: destLat, longitude: destLng)] : path,
+            insidePath: insidePath,
+            campusPoints: campusPoints,
             steps: steps,
             entrance: (entranceLat != nil && entranceLng != nil) ? CLLocationCoordinate2D(latitude: entranceLat!, longitude: entranceLng!) : nil,
+            origin: (originLat != nil && originLng != nil)
+                ? CLLocationCoordinate2D(latitude: originLat!, longitude: originLng!)
+                : (path.first ?? CLLocationCoordinate2D(latitude: destLat, longitude: destLng)),
             destinationName: JSONValue.string(destination["label"]),
             destination: CLLocationCoordinate2D(latitude: destLat, longitude: destLng)
+        )
+    }
+
+    private static func campusPointsFrom(_ rows: [[String: Any]]) -> [CampusPoint] {
+        rows.compactMap { row in
+            guard let lat = JSONValue.double(row["latitude"]), let lng = JSONValue.double(row["longitude"]) else { return nil }
+            if abs(lat) > 90 || abs(lng) > 180 || (lat == 0 && lng == 0) { return nil }
+            let name = JSONValue.string(row["name"])
+            return CampusPoint(name: name.isEmpty ? "mapped point" : name, latitude: lat, longitude: lng)
+        }
+    }
+
+    private static func navStep(_ row: [String: Any], fallbackId: String) -> NavStep {
+        let kind = JSONValue.string(row["indoorKind"])
+        let phase = JSONValue.string(row["phase"])
+        return NavStep(
+            id: JSONValue.string(row["id"]).isEmpty ? fallbackId : JSONValue.string(row["id"]),
+            phase: phase,
+            instruction: JSONValue.string(row["instruction"]),
+            latitude: JSONValue.double(row["latitude"]) ?? 0,
+            longitude: JSONValue.double(row["longitude"]) ?? 0,
+            distanceM: JSONValue.double(row["distanceM"]) ?? 0,
+            stopId: JSONValue.string(row["stopId"]),
+            floorLabel: JSONValue.string(row["floorLabel"]),
+            floorId: JSONValue.string(row["floorId"]),
+            stopName: JSONValue.string(row["stopName"]),
+            indoorKind: kind.isEmpty && phase == "indoor" ? "enter" : kind,
+            maneuver: JSONValue.string(row["maneuver"]),
+            title: JSONValue.string(row["title"])
         )
     }
 
@@ -401,19 +475,11 @@ enum KeirosClient {
     }
 
     private static func indoorLeg(_ object: [String: Any]) -> IndoorLeg {
-        let steps = (object["steps"] as? [[String: Any]] ?? []).enumerated().map { index, row in
-            NavStep(
-                id: JSONValue.string(row["id"]).isEmpty ? "in-\(index)" : JSONValue.string(row["id"]),
-                phase: "indoor",
-                instruction: JSONValue.string(row["instruction"]),
-                latitude: JSONValue.double(row["latitude"]) ?? 0,
-                longitude: JSONValue.double(row["longitude"]) ?? 0,
-                distanceM: JSONValue.double(row["distanceM"]) ?? 0,
-                stopId: JSONValue.string(row["stopId"]),
-                floorLabel: JSONValue.string(row["floorLabel"]),
-                floorId: JSONValue.string(row["floorId"])
-            )
-        }
+        let steps = DemoJourney.prepare((object["steps"] as? [[String: Any]] ?? []).enumerated().map { index, row in
+            var step = navStep(row, fallbackId: "in-\(index)")
+            if step.phase.isEmpty { step.phase = "indoor" }
+            return step
+        })
         let floors = (object["floors"] as? [[String: Any]] ?? []).map { row in
             FloorMap(
                 id: JSONValue.string(row["id"]),

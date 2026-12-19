@@ -4,10 +4,15 @@ import WebKit
 
 struct GoogleRouteMap: UIViewRepresentable {
     var path: [CLLocationCoordinate2D]
+    var insidePath: [CLLocationCoordinate2D] = []
+    var start: CLLocationCoordinate2D?
     var destination: CLLocationCoordinate2D?
     var sessionId: String
     var userLatitude: Double?
     var userLongitude: Double?
+    var userHeading: Double = -1
+    var userAccuracy: Double = 15
+    var userSpeed: Double = -1
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -26,10 +31,15 @@ struct GoogleRouteMap: UIViewRepresentable {
     func updateUIView(_ view: WKWebView, context: Context) {
         context.coordinator.show(
             path: path,
+            insidePath: insidePath,
+            start: start,
             destination: destination,
             sessionId: sessionId,
             userLatitude: userLatitude,
-            userLongitude: userLongitude
+            userLongitude: userLongitude,
+            userHeading: userHeading,
+            userAccuracy: userAccuracy,
+            userSpeed: userSpeed
         )
     }
 
@@ -48,20 +58,32 @@ struct GoogleRouteMap: UIViewRepresentable {
 
         func show(
             path: [CLLocationCoordinate2D],
+            insidePath: [CLLocationCoordinate2D],
+            start: CLLocationCoordinate2D?,
             destination: CLLocationCoordinate2D?,
             sessionId: String,
             userLatitude: Double?,
-            userLongitude: Double?
+            userLongitude: Double?,
+            userHeading: Double,
+            userAccuracy: Double,
+            userSpeed: Double
         ) {
             var payload: [String: Any] = [
                 "sessionId": sessionId,
                 "path": path.map { [$0.latitude, $0.longitude] },
+                "insidePath": insidePath.map { [$0.latitude, $0.longitude] },
             ]
+            if let start {
+                payload["start"] = [start.latitude, start.longitude]
+            }
             if let destination {
                 payload["destination"] = [destination.latitude, destination.longitude]
             }
             if let userLatitude, let userLongitude {
                 payload["user"] = [userLatitude, userLongitude]
+                payload["heading"] = userHeading
+                payload["accuracy"] = userAccuracy
+                payload["speed"] = userSpeed
             }
             guard let data = try? JSONSerialization.data(withJSONObject: payload),
                   let json = String(data: data, encoding: .utf8) else { return }
@@ -92,24 +114,198 @@ struct GoogleRouteMap: UIViewRepresentable {
             <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
             <style>
               html, body, #map { height: 100%; margin: 0; background: #e5e3df; }
+              .gm-style .gm-style-mtc { margin-top: env(safe-area-inset-top); }
             </style>
             </head>
             <body>
             <div id="map"></div>
             <script>
               const mapsKey = \(keyJSON);
-              let map, line, destMarker, userMarker, fitted = '';
+              const MAP_TYPE_STORAGE = 'keiros_map_type_id';
+              let map, line, insideLine, startMarker, destMarker, userMarker, accuracyCircle, fitted = '';
               let queued = null;
+              let smoothPos = null;
+              let lastUser = null;
+              let routePath = [];
+              function readStoredMapTypeId() {
+                try {
+                  const value = localStorage.getItem(MAP_TYPE_STORAGE);
+                  if (value === 'roadmap' || value === 'hybrid' || value === 'satellite' || value === 'terrain') return value;
+                } catch (e) {}
+                return 'hybrid';
+              }
+              function writeStoredMapTypeId(id) {
+                try {
+                  if (id === 'roadmap' || id === 'hybrid' || id === 'satellite' || id === 'terrain') {
+                    localStorage.setItem(MAP_TYPE_STORAGE, id);
+                  }
+                } catch (e) {}
+              }
+              function pinIcon(fill, label) {
+                const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="44" viewBox="0 0 36 44">'
+                  + '<path d="M18 1c-8.3 0-15 6.7-15 15 0 11.2 15 27 15 27s15-15.8 15-27C33 7.7 26.3 1 18 1z" fill="' + fill + '" stroke="#fff" stroke-width="2"/>'
+                  + '<circle cx="18" cy="16" r="7" fill="#fff"/>'
+                  + '<text x="18" y="20" text-anchor="middle" font-size="11" font-family="Arial,sans-serif" font-weight="700" fill="' + fill + '">' + label + '</text>'
+                  + '</svg>';
+                return {
+                  url: 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg),
+                  scaledSize: new google.maps.Size(36, 44),
+                  anchor: new google.maps.Point(18, 44)
+                };
+              }
+              function livePuckIcon(heading) {
+                const hasHeading = typeof heading === 'number' && heading >= 0;
+                const rot = hasHeading ? heading : 0;
+                const arrow = hasHeading
+                  ? '<path d="M40 4 L55 30 L40 24 L25 30 Z" fill="#1a73e8" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/>'
+                  : '';
+                const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80">'
+                  + '<g transform="rotate(' + rot.toFixed(1) + ' 40 40)">'
+                  + arrow
+                  + '<circle cx="40" cy="40" r="16" fill="#1a73e8" stroke="#ffffff" stroke-width="5"/>'
+                  + '<circle cx="40" cy="40" r="5.5" fill="#ffffff"/>'
+                  + '</g></svg>';
+                return {
+                  url: 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg),
+                  scaledSize: new google.maps.Size(56, 56),
+                  anchor: new google.maps.Point(28, 28)
+                };
+              }
+              function metersBetween(a, b) {
+                const dLat = (b.lat - a.lat) * 111320;
+                const dLng = (b.lng - a.lng) * 111320 * Math.cos(a.lat * Math.PI / 180);
+                return Math.hypot(dLat, dLng);
+              }
+              function snapToRoute(here, accuracy) {
+                if (!routePath || routePath.length < 2) return { pos: here, onRoute: false, heading: null };
+                let best = null;
+                for (let i = 1; i < routePath.length; i++) {
+                  const a = routePath[i - 1];
+                  const b = routePath[i];
+                  const ax = 0;
+                  const ay = 0;
+                  const bx = (b.lng - a.lng) * 111320 * Math.cos(a.lat * Math.PI / 180);
+                  const by = (b.lat - a.lat) * 111320;
+                  const px = (here.lng - a.lng) * 111320 * Math.cos(a.lat * Math.PI / 180);
+                  const py = (here.lat - a.lat) * 111320;
+                  const ab2 = bx * bx + by * by;
+                  let t = ab2 > 0 ? ((px - ax) * bx + (py - ay) * by) / ab2 : 0;
+                  t = Math.max(0, Math.min(1, t));
+                  const lat = a.lat + (b.lat - a.lat) * t;
+                  const lng = a.lng + (b.lng - a.lng) * t;
+                  const dist = metersBetween(here, { lat: lat, lng: lng });
+                  if (!best || dist < best.dist) {
+                    const heading = (Math.atan2(bx, by) * 180 / Math.PI + 360) % 360;
+                    best = { dist: dist, lat: lat, lng: lng, heading: heading };
+                  }
+                }
+                const gate = Math.max(28, (accuracy || 15) * 1.1);
+                if (!best || best.dist >= gate) return { pos: here, onRoute: false, heading: null };
+                const t = Math.min(0.35, Math.max(0.08, (accuracy || 15) / 80));
+                return {
+                  pos: {
+                    lat: best.lat * (1 - t) + here.lat * t,
+                    lng: best.lng * (1 - t) + here.lng * t
+                  },
+                  onRoute: true,
+                  heading: best.heading
+                };
+              }
+              function blendPosition(prev, next, speed, accuracy) {
+                if (!prev) return next;
+                const meters = metersBetween(prev, next);
+                const acc = Math.max(8, accuracy || 20);
+                const spd = typeof speed === 'number' && speed >= 0 ? speed : 0;
+                const stationary = spd < 0.6;
+                if (stationary && meters < Math.max(4, acc * 0.45)) return prev;
+                const alpha = stationary ? 0.12 : spd < 4 ? 0.22 : spd < 12 ? 0.38 : 0.55;
+                const boost = meters > Math.max(25, acc * 1.2) ? Math.min(0.85, alpha + 0.35) : alpha;
+                return {
+                  lat: prev.lat + (next.lat - prev.lat) * boost,
+                  lng: prev.lng + (next.lng - prev.lng) * boost
+                };
+              }
+              function placeUser(payload) {
+                if (!map || !payload.user) return;
+                const here = { lat: payload.user[0], lng: payload.user[1] };
+                const accuracy = typeof payload.accuracy === 'number' ? payload.accuracy : 15;
+                const speed = typeof payload.speed === 'number' ? payload.speed : -1;
+                const snapped = snapToRoute(here, accuracy);
+                let heading = typeof payload.heading === 'number' ? payload.heading : -1;
+                let moveHeading = null;
+                if (lastUser && speed >= 0.6) {
+                  const moved = metersBetween(lastUser, here);
+                  if (moved > 1.5) {
+                    moveHeading = (Math.atan2(
+                      (here.lng - lastUser.lng) * Math.cos(here.lat * Math.PI / 180),
+                      here.lat - lastUser.lat
+                    ) * 180 / Math.PI + 360) % 360;
+                  }
+                }
+                if (moveHeading != null) {
+                  heading = moveHeading;
+                  if (snapped.onRoute && snapped.heading != null) {
+                    const vsRoute = Math.abs(((moveHeading - snapped.heading + 540) % 360) - 180);
+                    if (vsRoute < 85) heading = snapped.heading;
+                  }
+                } else if (snapped.onRoute && snapped.heading != null) {
+                  heading = snapped.heading;
+                }
+                lastUser = here;
+                const smoothed = blendPosition(smoothPos, snapped.pos, snapped.onRoute ? Math.max(speed, 2) : speed, snapped.onRoute ? Math.min(accuracy, 10) : accuracy);
+                smoothPos = smoothed;
+                const icon = livePuckIcon(heading);
+                if (!userMarker) {
+                  userMarker = new google.maps.Marker({
+                    position: smoothed,
+                    map: map,
+                    icon: icon,
+                    zIndex: 1000,
+                    optimized: false,
+                    title: 'You'
+                  });
+                } else {
+                  userMarker.setPosition(smoothed);
+                  userMarker.setIcon(icon);
+                }
+                const radius = Math.max(8, Math.min(35, accuracy || 15));
+                if (!accuracyCircle) {
+                  accuracyCircle = new google.maps.Circle({
+                    map: map,
+                    center: smoothed,
+                    radius: radius,
+                    strokeColor: '#1a73e8',
+                    strokeOpacity: 0.45,
+                    strokeWeight: 1,
+                    fillColor: '#1a73e8',
+                    fillOpacity: 0.1,
+                    zIndex: 5
+                  });
+                } else {
+                  accuracyCircle.setCenter(smoothed);
+                  accuracyCircle.setRadius(radius);
+                }
+              }
               function ensureMap(center) {
                 if (map || !window.google || !google.maps) return;
+                const initialType = readStoredMapTypeId();
                 map = new google.maps.Map(document.getElementById('map'), {
                   center: center,
                   zoom: 15,
-                  mapTypeId: 'roadmap',
+                  mapTypeId: initialType,
                   disableDefaultUI: true,
+                  mapTypeControl: true,
+                  mapTypeControlOptions: {
+                    style: google.maps.MapTypeControlStyle.HORIZONTAL_BAR,
+                    position: google.maps.ControlPosition.TOP_LEFT,
+                    mapTypeIds: ['roadmap', 'hybrid', 'satellite']
+                  },
                   zoomControl: true,
                   gestureHandling: 'greedy',
                   clickableIcons: false
+                });
+                map.addListener('maptypeid_changed', function() {
+                  writeStoredMapTypeId(String(map.getMapTypeId() || ''));
                 });
               }
               window.keirosShow = function(payload, redraw) {
@@ -118,37 +314,21 @@ struct GoogleRouteMap: UIViewRepresentable {
                   return;
                 }
                 if (redraw === false && map) {
-                  if (payload.user) {
-                    const here = { lat: payload.user[0], lng: payload.user[1] };
-                    if (!userMarker) {
-                      userMarker = new google.maps.Marker({
-                        position: here,
-                        map: map,
-                        icon: {
-                          path: google.maps.SymbolPath.CIRCLE,
-                          scale: 8,
-                          fillColor: '#1a73e8',
-                          fillOpacity: 1,
-                          strokeColor: '#ffffff',
-                          strokeWeight: 3
-                        }
-                      });
-                    } else {
-                      userMarker.setPosition(here);
-                    }
-                  }
+                  placeUser(payload);
                   return;
                 }
                 const path = (payload.path || []).map(function(pair) {
                   return { lat: pair[0], lng: pair[1] };
                 });
-                const start = path[0] || { lat: 17.54, lng: 78.57 };
-                ensureMap(start);
+                const mapCenter = path[0] || { lat: 17.54, lng: 78.57 };
+                ensureMap(mapCenter);
                 if (!map) {
                   queued = payload;
                   return;
                 }
                 if (line) line.setMap(null);
+                if (insideLine) insideLine.setMap(null);
+                if (startMarker) startMarker.setMap(null);
                 if (destMarker) destMarker.setMap(null);
                 if (path.length >= 2) {
                   line = new google.maps.Polyline({
@@ -159,42 +339,60 @@ struct GoogleRouteMap: UIViewRepresentable {
                     strokeWeight: 6
                   });
                 }
+                const insidePath = (payload.insidePath || []).map(function(pair) {
+                  return { lat: pair[0], lng: pair[1] };
+                });
+                if (insidePath.length >= 2) {
+                  insideLine = new google.maps.Polyline({
+                    path: insidePath,
+                    map: map,
+                    strokeColor: '#14b8a6',
+                    strokeOpacity: 1,
+                    strokeWeight: 6
+                  });
+                }
+                routePath = insidePath.length >= 2 ? path.concat(insidePath) : path;
+                const start = payload.start
+                  ? { lat: payload.start[0], lng: payload.start[1] }
+                  : (path[0] || null);
                 const dest = payload.destination
                   ? { lat: payload.destination[0], lng: payload.destination[1] }
                   : path[path.length - 1];
+                if (start) {
+                  startMarker = new google.maps.Marker({
+                    position: start,
+                    map: map,
+                    title: 'Start',
+                    zIndex: 40,
+                    optimized: false,
+                    icon: pinIcon('#0ea5e9', 'S')
+                  });
+                }
                 if (dest) {
-                  destMarker = new google.maps.Marker({ position: dest, map: map });
+                  destMarker = new google.maps.Marker({
+                    position: dest,
+                    map: map,
+                    title: 'Destination',
+                    zIndex: 45,
+                    optimized: false,
+                    icon: pinIcon('#ea4335', 'D')
+                  });
                 }
                 if (payload.sessionId && payload.sessionId !== fitted) {
                   fitted = payload.sessionId;
-                  if (path.length >= 2) {
+                  if (path.length >= 2 || insidePath.length >= 2) {
                     const bounds = new google.maps.LatLngBounds();
                     path.forEach(function(point) { bounds.extend(point); });
+                    insidePath.forEach(function(point) { bounds.extend(point); });
+                    if (start) bounds.extend(start);
+                    if (dest) bounds.extend(dest);
                     map.fitBounds(bounds, 56);
                   } else {
                     map.setCenter(start);
                     map.setZoom(16);
                   }
                 }
-                if (payload.user) {
-                  const here = { lat: payload.user[0], lng: payload.user[1] };
-                  if (!userMarker) {
-                    userMarker = new google.maps.Marker({
-                      position: here,
-                      map: map,
-                      icon: {
-                        path: google.maps.SymbolPath.CIRCLE,
-                        scale: 8,
-                        fillColor: '#1a73e8',
-                        fillOpacity: 1,
-                        strokeColor: '#ffffff',
-                        strokeWeight: 3
-                      }
-                    });
-                  } else {
-                    userMarker.setPosition(here);
-                  }
-                }
+                placeUser(payload);
               };
               const script = document.createElement('script');
               script.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(mapsKey);

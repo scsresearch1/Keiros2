@@ -479,7 +479,195 @@ enum TourBuilder {
     }
 }
 
+/// Same journey rewrite API_DEMO applies after /navigate: stair cues, feet/miles, inside handoff.
+enum DemoJourney {
+    static func prepare(_ steps: [NavStep]) -> [NavStep] {
+        withEntranceHandoff(withStairCues(steps))
+    }
+
+    static func formatDistanceM(_ meters: Double) -> String {
+        if !meters.isFinite || meters < 0 { return "—" }
+        let miles = meters / 1609.344
+        if miles < 0.1 {
+            if meters <= 0 { return "0 ft" }
+            return "\(max(1, Int((miles * 5280).rounded()))) ft"
+        }
+        if miles < 10 { return String(format: "%.1f mi", miles) }
+        return "\(Int(miles.rounded())) mi"
+    }
+
+    private static func withStairCues(_ steps: [NavStep]) -> [NavStep] {
+        var next = steps
+        var groups: [String: [Int]] = [:]
+        for (index, step) in next.enumerated() where step.phase == "indoor" {
+            let key = step.indoorKind.isEmpty ? "enter" : step.indoorKind
+            groups[key, default: []].append(index)
+        }
+        for indexes in groups.values {
+            for (pos, index) in indexes.enumerated() {
+                let prev = pos > 0 ? next[indexes[pos - 1]] : nil
+                let following = pos < indexes.count - 1 ? next[indexes[pos + 1]] : nil
+                let here = stairLanding(stepCode(next[index]))
+                let prevStair = prev.flatMap { stairLanding(stepCode($0)) }
+                let nextStair = following.flatMap { stairLanding(stepCode($0)) }
+                if let here, pos > 0, pos < indexes.count - 1 {
+                    if prevStair == nil || prevStair?.column != here.column {
+                        next[index].instruction = "Take the stairs"
+                    } else if here.floor > (prevStair?.floor ?? 0) {
+                        next[index].instruction = "Continue up the stairs"
+                    } else if here.floor < (prevStair?.floor ?? 0) {
+                        next[index].instruction = "Continue down the stairs"
+                    } else {
+                        next[index].instruction = "Continue on the stairs"
+                    }
+                    next[index].maneuver = "stairs"
+                    next[index].title = "Inside · Stairs"
+                    continue
+                }
+                if nextStair != nil, pos > 0, pos < indexes.count - 1 {
+                    next[index].instruction = "Continue to the stairs"
+                    next[index].maneuver = "stairs"
+                    next[index].title = "Inside · Stairs"
+                    continue
+                }
+                if next[index].maneuver == "stairs" || next[index].instruction.range(of: "stairs", options: .caseInsensitive) != nil {
+                    continue
+                }
+                if let meters = meterStraight(next[index].instruction) {
+                    next[index].instruction = "Go straight for \(straightDistancePhrase(meters))"
+                    continue
+                }
+                if !mentionsSurveyCode(next[index]) { continue }
+                let cue = plainWalkCue(next, indexes: indexes, pos: pos)
+                next[index].instruction = cue.instruction
+                next[index].title = cue.title
+                next[index].maneuver = cue.maneuver
+            }
+        }
+        return next
+    }
+
+    private static func withEntranceHandoff(_ steps: [NavStep]) -> [NavStep] {
+        steps.enumerated().map { index, step in
+            let indoorAfter = steps.enumerated().contains { laterIndex, later in laterIndex > index && later.phase == "indoor" }
+            guard indoorAfter, looksLikeArrive(step) else { return step }
+            if step.instruction.trimmingCharacters(in: .whitespacesAndNewlines) == "Now continue inside navigation" { return step }
+            var next = step
+            next.instruction = "Now continue inside navigation"
+            next.maneuver = "continue"
+            return next
+        }
+    }
+
+    private static func looksLikeArrive(_ step: NavStep) -> Bool {
+        let text = step.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        return step.maneuver == "arrive"
+            || text.range(of: #"^arrive at\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+            || text.range(of: "you have arrived", options: .caseInsensitive) != nil
+            || text.range(of: "building entrance|already at the entrance|continue inside", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private static func plainWalkCue(_ steps: [NavStep], indexes: [Int], pos: Int) -> (instruction: String, title: String, maneuver: String) {
+        let step = steps[indexes[pos]]
+        let prev = pos > 0 ? steps[indexes[pos - 1]] : nil
+        let before = pos > 1 ? steps[indexes[pos - 2]] : nil
+        let dist: Double
+        if let prev, hasPoint(prev), hasPoint(step) {
+            dist = metersBetween(prev, step)
+        } else {
+            dist = step.distanceM
+        }
+        if pos == indexes.count - 1 {
+            return ("Arrive at your destination", "Inside · Arrive", "arrive")
+        }
+        if let before, let prev, hasPoint(before), hasPoint(prev), hasPoint(step) {
+            let delta = signedTurn(bearingDeg(before, prev), bearingDeg(prev, step))
+            if delta >= 25 { return ("Turn right", "Inside · Right", "right") }
+            if delta <= -25 { return ("Turn left", "Inside · Left", "left") }
+        }
+        return ("Go straight for \(straightDistancePhrase(dist))", "Inside · Straight", "straight")
+    }
+
+    private static func straightDistancePhrase(_ distanceM: Double) -> String {
+        let meters = distanceM.isFinite ? distanceM : 0
+        let miles = meters / 1609.344
+        if miles >= 0.1 {
+            if miles < 10 { return String(format: "%.1f miles", miles) }
+            return "\(Int(miles.rounded())) miles"
+        }
+        let feet = max(5, Int(((meters * 3.280839895) / 5.0).rounded()) * 5)
+        return "\(feet) feet"
+    }
+
+    private static func meterStraight(_ instruction: String) -> Double? {
+        let text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let match = text.range(of: #"^Go straight for (\d+(?:\.\d+)?) meters?$"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        let number = text[match].split(separator: " ").dropFirst(3).first.map(String.init) ?? ""
+        return Double(number)
+    }
+
+    private static func mentionsSurveyCode(_ step: NavStep) -> Bool {
+        let name = step.stopName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.range(of: #"^(S\d+|D\d+)$"#, options: [.regularExpression, .caseInsensitive]) != nil { return true }
+        return "\(step.instruction) \(step.title)".range(of: #"\b[SD]\d+\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private static func stepCode(_ step: NavStep) -> String {
+        if step.stopName.range(of: #"\bS\d+\b"#, options: [.regularExpression, .caseInsensitive]) != nil { return step.stopName }
+        if let match = step.instruction.range(of: #"\b(S\d+)\b"#, options: [.regularExpression, .caseInsensitive]) {
+            return String(step.instruction[match])
+        }
+        return step.stopName
+    }
+
+    private static func stairLanding(_ name: String) -> (floor: Int, column: Int)? {
+        let text = name.uppercased()
+        guard let match = text.range(of: #"\bS(\d)(\d{2})\b"#, options: .regularExpression) else { return nil }
+        let code = String(text[match]).filter(\.isNumber)
+        guard code.count == 3, let floor = Int(String(code.prefix(1))), let column = Int(String(code.suffix(2))) else { return nil }
+        return (floor, column)
+    }
+
+    private static func hasPoint(_ step: NavStep) -> Bool {
+        step.latitude.isFinite && step.longitude.isFinite && !(step.latitude == 0 && step.longitude == 0)
+    }
+
+    private static func metersBetween(_ a: NavStep, _ b: NavStep) -> Double {
+        let dLat = (b.latitude - a.latitude) * 111_320
+        let dLng = (b.longitude - a.longitude) * 111_320 * cos(a.latitude * .pi / 180)
+        return hypot(dLat, dLng)
+    }
+
+    private static func bearingDeg(_ a: NavStep, _ b: NavStep) -> Double {
+        let φ1 = a.latitude * .pi / 180
+        let φ2 = b.latitude * .pi / 180
+        let Δλ = (b.longitude - a.longitude) * .pi / 180
+        let y = sin(Δλ) * cos(φ2)
+        let x = cos(φ1) * sin(φ2) - sin(φ1) * cos(φ2) * cos(Δλ)
+        return (atan2(y, x) * 180 / .pi + 360).truncatingRemainder(dividingBy: 360)
+    }
+
+    private static func signedTurn(_ fromBearing: Double, _ toBearing: Double) -> Double {
+        (toBearing - fromBearing + 540).truncatingRemainder(dividingBy: 360) - 180
+    }
+}
+
 enum VoiceGuide {
+    /// API_DEMO spokenCue: one short line, with “In N feet” or “In N miles” from the step distance.
+    static func spokenCue(instruction: String, distanceMeters: Double?) -> String {
+        let line = shortenForVoice(instruction)
+        if line.isEmpty { return "" }
+        let dist = approachingDistance(distanceMeters)
+        if !dist.isEmpty && line.range(of: #"^(in |after |you have arrived|arrived|park here)"#, options: [.regularExpression, .caseInsensitive]) == nil {
+            return "\(dist), \(lowerFirst(line))"
+        }
+        return capitalize(line)
+    }
+
+    static func demoCue(instruction: String, distanceMeters: Double?) -> String {
+        spokenCue(instruction: instruction, distanceMeters: distanceMeters)
+    }
+
     static func cue(current: String, distanceMeters: Double?, upcoming: String?) -> String {
         let now = soften(current)
         if now.isEmpty { return "" }
@@ -523,14 +711,106 @@ enum VoiceGuide {
     }
 
     private static func distancePhrase(_ meters: Double) -> String {
-        if meters < 80 { return "" }
-        if meters < 950 {
-            let rounded = max(50, Int((meters / 50.0).rounded()) * 50)
-            return "about \(rounded) meters"
+        approachingDistance(meters)
+    }
+
+    private static func approachingDistance(_ meters: Double?) -> String {
+        guard let meters, meters.isFinite, meters >= 120 else { return "" }
+        let miles = meters / 1609.344
+        if miles < 0.1 {
+            let feet = max(50, Int(((meters * 3.280839895) / 50.0).rounded()) * 50)
+            return "In \(feet) feet"
         }
-        let shown = (meters / 1609.344 * 10).rounded() / 10
-        let label = shown == 1.0 ? "mile" : "miles"
-        return "about \(shown) \(label)"
+        if miles < 10 { return String(format: "In %.1f miles", miles) }
+        return "In \(Int(miles.rounded())) miles"
+    }
+
+    /// Same shortenForVoice as API_DEMO/src/voiceGuide.ts.
+    private static func shortenForVoice(_ instruction: String) -> String {
+        var text = instruction.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "[—–]", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let stop = text.firstIndex(where: { ".!?".contains($0) }) {
+            text = String(text[..<stop]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let match = text.range(of: #"^Go straight for (\d+(?:\.\d+)?) meters?$"#, options: [.regularExpression, .caseInsensitive]) {
+            let number = text[match].split(separator: " ").dropFirst(3).first.map(String.init) ?? ""
+            let meters = Double(number) ?? 0
+            let miles = meters / 1609.344
+            if miles >= 0.1 {
+                text = miles < 10 ? String(format: "Go straight for %.1f miles", miles) : "Go straight for \(Int(miles.rounded())) miles"
+            } else {
+                let feet = max(5, Int(((meters * 3.280839895) / 5.0).rounded()) * 5)
+                text = "Go straight for \(feet) feet"
+            }
+        }
+        let swaps: [(String, String)] = [
+            (#"^Start driving toward\s+"#, "Head toward "),
+            (#"^Start driving onto\s+"#, "Head onto "),
+            (#"^Start driving\b.*$"#, "Continue straight"),
+            (#"^Depart via\s+"#, "Head out on "),
+            (#"^Drive into the nearest parking.*$"#, "Enter parking"),
+            (#"^Arrive at the nearest parking.*$"#, "You have arrived at parking"),
+            (#"^Arrive at building entrance.*$"#, "Now continue inside navigation"),
+            (#"^Park and leave the vehicle.*$"#, "Park here"),
+            (#"^Leave the car and walk to the entrance.*$"#, "Walk to the entrance"),
+            (#"^Leave parking and walk toward\s+"#, "Walk toward "),
+            (#"^Walk toward\s+"#, "Walk toward "),
+            (#"^Walk via\s+"#, "Walk on "),
+            (#"^Walk along the path.*$"#, "Continue on the path"),
+            (#"^Drive along the route.*$"#, "Continue on the route"),
+            (#"^Continue walking.*$"#, "Continue straight"),
+            (#"^Continue driving.*$"#, "Continue straight"),
+            (#"^You're already at the entrance.*$"#, "Now continue inside navigation"),
+            (#"^Now continue inside.*$"#, "Now continue inside navigation"),
+            (#"^Continue inside.*$"#, "Now continue inside navigation"),
+            (#"^Enter at\s+(.+?)(?:\s+and start.*)?$"#, "Enter $1"),
+            (#"^Enter building at\s+(.+?)(?:\.|$)"#, "Enter $1"),
+            (#"^Take the stairs to\s+(.+)$"#, "Stairs to $1"),
+            (#"^Take the elevator to\s+(.+)$"#, "Elevator to $1"),
+            (#"^Take vertical access to\s+([^,]+).*$"#, "Stairs to $1"),
+            (#"^Go to the stairs.*?(?:for|to)\s+(.+)$"#, "Stairs to $1"),
+            (#"^Go to the elevator.*?(?:for|to)\s+(.+)$"#, "Elevator to $1"),
+            (#"^Turn left and arrive at\s+"#, "Arrive at "),
+            (#"^Turn right and arrive at\s+"#, "Arrive at "),
+            (#"^Arrive at your destination.*$"#, "You have arrived"),
+            (#"^Arrive at\s+"#, "Arrive at "),
+            (#"^Continue to\s+"#, "Continue to "),
+            (#"^Turn left toward\s+"#, "Turn left to "),
+            (#"^Turn right toward\s+"#, "Turn right to "),
+            (#"^Bear left toward\s+"#, "Bear left to "),
+            (#"^Bear right toward\s+"#, "Bear right to "),
+            (#"^Go to\s+"#, "Go to "),
+        ]
+        for (pattern, replacement) in swaps {
+            if text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil {
+                text = text.replacingOccurrences(of: pattern, with: replacement, options: [.regularExpression, .caseInsensitive])
+                break
+            }
+        }
+        text = text
+            .replacingOccurrences(of: #"\bvisitor\s*/\s*garage parking\b"#, with: "parking", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"\bnearest parking\b"#, with: "parking", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "\\s{2,}", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"[.\s]+$"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        text = text
+            .replacingOccurrences(of: #"\s*\(\d+\s*m\)"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"\s*·\s*up\b"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "\\s{2,}", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.count > 48 {
+            text = String(text.prefix(48)).replacingOccurrences(of: #"\s+\S*$"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text
+    }
+
+    private static func capitalize(_ line: String) -> String {
+        let clean = line.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        guard let first = clean.first else { return "" }
+        return first.uppercased() + clean.dropFirst()
     }
 
     private static func finish(_ line: String) -> String {

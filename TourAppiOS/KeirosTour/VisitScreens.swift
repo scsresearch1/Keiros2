@@ -78,12 +78,7 @@ struct PropertyHomeScreen: View {
                     }
                     Spacer()
                 }
-                TextField("Search name or address", text: Binding(get: { store.query }, set: store.setQuery))
-                    .textInputAutocapitalization(.words)
-                    .padding(14)
-                    .background(Color.white.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .foregroundStyle(.white)
+                searchField
                 if let nearby = store.nearby {
                     propertyCard(nearby, title: "You are at this property")
                 }
@@ -93,22 +88,64 @@ struct PropertyHomeScreen: View {
                         .foregroundStyle(KeirosColor.teal)
                 }
                 .frame(minHeight: 44)
-                PrimaryButton(label: "Scan QR", action: { store.scanning = true })
-                if !store.results.isEmpty {
-                    section("Results")
+                if searching {
+                    if store.results.isEmpty, let message = store.message, !store.searching {
+                        Text(message)
+                            .font(.subheadline)
+                            .foregroundStyle(KeirosColor.secondary)
+                    }
                     ForEach(store.results) { hit in propertyCard(hit, title: nil) }
                 }
-                if !store.recents.isEmpty {
+                PrimaryButton(label: "Scan QR", action: { store.scanning = true })
+                if !searching, !store.recents.isEmpty {
                     section("Recent")
                     ForEach(store.recents) { hit in propertyCard(hit, title: nil) }
                 }
-                if let message = store.message {
+                if !searching, let message = store.message {
                     Text(message).font(.subheadline).foregroundStyle(KeirosColor.secondary)
                 }
                 if store.busy { ProgressView().tint(.white) }
             }
             .padding(20)
         }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var searching: Bool {
+        store.query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(KeirosColor.secondary)
+            TextField(
+                "",
+                text: Binding(get: { store.query }, set: store.setQuery),
+                prompt: Text("Search Keiros").foregroundColor(KeirosColor.muted)
+            )
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled(true)
+            .submitLabel(.search)
+            .foregroundStyle(.white)
+            if store.searching {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.white)
+            } else if !store.query.isEmpty {
+                Button {
+                    store.setQuery("")
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(KeirosColor.secondary)
+                }
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 48)
+        .background(Color.white.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     private func section(_ title: String) -> some View {
@@ -177,9 +214,6 @@ struct DestinationScreen: View {
                         Text("Drive").tag("drive")
                     }
                     .pickerStyle(.segmented)
-                    Toggle("Accessible route", isOn: $store.accessible)
-                        .tint(KeirosColor.teal)
-                        .foregroundStyle(.white)
                     if !store.propertyNote.isEmpty {
                         Text(store.propertyNote).font(.subheadline).foregroundStyle(KeirosColor.secondary)
                     }
@@ -193,7 +227,7 @@ struct DestinationScreen: View {
                 .font(.headline)
                 .foregroundStyle(KeirosColor.teal)
                 .frame(maxWidth: .infinity)
-                .disabled(store.busy)
+                .disabled(store.busy || store.units.isEmpty)
         }
         .padding(20)
     }
@@ -219,13 +253,17 @@ struct TripScreen: View {
     @ObservedObject var store: VisitStore
 
     var body: some View {
-        ZStack(alignment: .bottom) {
+        ZStack {
             map
-            if store.campus { indoorLayer }
+            if store.campusPrompt && !store.campus {
+                campusPrompt
+                    .padding(.horizontal, 24)
+            }
             VStack(spacing: 10) {
-                if store.showCampusButton && !store.campus {
+                Spacer()
+                if store.showCampusButton && !store.campus && !store.campusPrompt {
                     Button(action: store.enterCampus) {
-                        Text("Continue on campus")
+                        Text("On Campus navigation")
                             .font(.headline)
                             .foregroundStyle(Color(red: 0.02, green: 0.16, blue: 0.16))
                             .frame(maxWidth: .infinity)
@@ -234,6 +272,7 @@ struct TripScreen: View {
                             .clipShape(Capsule())
                     }
                 }
+                if store.campus && store.arrived && store.tour == nil { arrivalCard }
                 card
             }
             .padding(16)
@@ -249,10 +288,15 @@ struct TripScreen: View {
         } else if let plan = store.plan {
             GoogleRouteMap(
                 path: plan.path,
+                insidePath: plan.insidePath,
+                start: plan.origin,
                 destination: plan.destination,
                 sessionId: plan.sessionId,
                 userLatitude: store.userFix?.coordinate.latitude,
-                userLongitude: store.userFix?.coordinate.longitude
+                userLongitude: store.userFix?.coordinate.longitude,
+                userHeading: store.userHeading,
+                userAccuracy: store.userAccuracy,
+                userSpeed: store.userSpeed
             )
                 .ignoresSafeArea()
         } else {
@@ -342,9 +386,6 @@ struct TripScreen: View {
                 if !place.details.isEmpty { Text(place.details).foregroundStyle(KeirosColor.secondary) }
                 if !place.amenities.isEmpty { Text(place.amenities).foregroundStyle(KeirosColor.secondary) }
                 if !place.instructions.isEmpty { Text(place.instructions).foregroundStyle(.white) }
-                if store.accessible && !place.accessible {
-                    Text("This place is not marked accessible.").foregroundStyle(KeirosColor.secondary)
-                }
                 if let url = URL(string: place.floorPlanUrl), url.scheme == "https" {
                     AsyncImage(url: url) { image in
                         image.resizable().scaledToFit()
@@ -366,10 +407,7 @@ struct TripScreen: View {
                 }
             }
             HStack {
-                if store.tour != nil {
-                    Button("Next place") { store.advanceTour("arrive") }.foregroundStyle(KeirosColor.teal)
-                    Button("Skip") { store.advanceTour("skip") }.foregroundStyle(KeirosColor.secondary)
-                } else {
+                if store.tour == nil {
                     Button("Done") { store.endTrip(arrived: true) }.foregroundStyle(KeirosColor.teal)
                 }
                 Button("Another place") { store.choosingPlace = true }.foregroundStyle(.white)
@@ -409,11 +447,59 @@ struct TripScreen: View {
         .frame(maxHeight: 180)
     }
 
+    private var campusPrompt: some View {
+        VStack(spacing: 10) {
+            Text("Campus navigation")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(KeirosColor.teal)
+            Text("On Campus navigation")
+                .font(.title3.bold())
+                .foregroundStyle(.white)
+            Text(store.campusHandoff
+                 ? "Now continue inside navigation. Follow the campus route from here."
+                 : "You are at \(store.campusPointName.isEmpty ? "a mapped point" : store.campusPointName). Follow the campus route from here.")
+                .font(.subheadline)
+                .foregroundStyle(KeirosColor.secondary)
+                .multilineTextAlignment(.center)
+            Button(action: store.enterCampus) {
+                Text("On Campus navigation")
+                    .font(.headline)
+                    .foregroundStyle(Color(red: 0.02, green: 0.16, blue: 0.16))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(KeirosColor.teal)
+                    .clipShape(Capsule())
+            }
+            Button("Not now", action: store.dismissCampusPrompt)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.white)
+        }
+        .padding(20)
+        .frame(maxWidth: 420)
+        .background(Color(red: 0.027, green: 0.067, blue: 0.118).opacity(0.94))
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+
     private var card: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(store.guideStep?.instruction ?? "Starting the route")
                 .font(.title3.bold())
                 .foregroundStyle(.white)
+            if let tour = store.tour {
+                Text(tourProgress(tour))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(KeirosColor.teal)
+            }
+            if let message = store.message, store.tour != nil {
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(store.arrived ? KeirosColor.secondary : KeirosColor.danger)
+            }
+            if store.tourNeedsRetry {
+                Button("Continue tour") { store.continueTour() }
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(KeirosColor.teal)
+            }
             HStack {
                 meta(distanceText)
                 meta(etaText)
@@ -426,13 +512,9 @@ struct TripScreen: View {
             HStack {
                 Button(store.voiceOn ? "Mute" : "Voice on", action: store.toggleVoice)
                     .foregroundStyle(KeirosColor.teal)
-                if store.campus {
+                if store.campus, store.tour == nil {
                     Button("Change place") { store.choosingPlace = true }
                         .foregroundStyle(.white)
-                }
-                if store.tour != nil, !store.arrived {
-                    Button("Skip") { store.advanceTour("skip") }
-                        .foregroundStyle(KeirosColor.secondary)
                 }
                 Spacer()
                 Button("End") { store.endTrip(arrived: false) }
@@ -445,9 +527,20 @@ struct TripScreen: View {
         .clipShape(RoundedRectangle(cornerRadius: 18))
     }
 
+    private func tourProgress(_ tour: GuidedTour) -> String {
+        let total = max(tour.stops.count, 1)
+        let current = min(tour.completed + 1, total)
+        let name = tour.stops.first { $0.status == "pending" }?.name ?? ""
+        if name.isEmpty { return "Stop \(current) of \(total)" }
+        return "Stop \(current) of \(total) · \(name)"
+    }
+
     private var distanceText: String {
-        guard let miles = store.plan?.distanceMiles, miles > 0 else { return "" }
-        return miles >= 0.2 ? String(format: "%.1f mi", miles) : "\(Int((miles * 5280).rounded())) ft"
+        if let remain = store.stepRemainM {
+            return DemoJourney.formatDistanceM(remain)
+        }
+        guard let step = store.guideStep else { return "" }
+        return DemoJourney.formatDistanceM(step.distanceM)
     }
 
     private var etaText: String {
@@ -474,7 +567,7 @@ struct TourSummaryScreen: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Tour complete")
+            Text("Tour completed")
                 .font(.title2.bold())
                 .foregroundStyle(.white)
             if let tour = store.tour {
