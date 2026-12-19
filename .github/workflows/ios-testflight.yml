@@ -65,7 +65,8 @@ jobs:
             exit 1
           fi
           mkdir -p TourAppiOS/Config
-          printf 'GOOGLE_MAPS_API_KEY = %s\nKEIROS_API_BASE = https://keiros-erp-api.onrender.com\n' "$GOOGLE_MAPS_API_KEY" > TourAppiOS/Config/Secrets.xcconfig
+          # xcconfig treats // as a comment, so the API URL is written with $() between the slashes.
+          printf 'GOOGLE_MAPS_API_KEY = %s\nKEIROS_API_BASE = https:/$()/keiros-erp-api.onrender.com\n' "$GOOGLE_MAPS_API_KEY" > TourAppiOS/Config/Secrets.xcconfig
 
       - name: Write Firebase config
         env:
