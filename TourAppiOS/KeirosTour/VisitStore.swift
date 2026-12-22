@@ -30,6 +30,8 @@ final class VisitStore: ObservableObject {
     @Published var travelMode = "walk"
     @Published var plan: NavPlan?
     @Published var stepIndex = 0
+    @Published var previewing = false
+    @Published var previewIndex = 0
     @Published var campus = false
     @Published var showCampusButton = false
     @Published var campusPrompt = false
@@ -94,6 +96,7 @@ final class VisitStore: ObservableObject {
 
     var guideStep: NavStep? {
         guard let plan else { return nil }
+        if previewing, plan.steps.indices.contains(previewIndex) { return plan.steps[previewIndex] }
         if campus { return currentStep }
         if let step = currentStep, step.phase != "indoor" { return step }
         return plan.steps.first { $0.phase != "indoor" } ?? currentStep
@@ -270,7 +273,26 @@ final class VisitStore: ObservableObject {
         let changed = travelMode != mode
         travelMode = mode
         locator.setMode(mode)
+        modeHoldUntil = Date().addingTimeInterval(90)
         if changed, plan != nil { Task { await reroute(reason: mode) } }
+    }
+
+    func startPreview() {
+        guard let plan, !plan.steps.isEmpty else { return }
+        previewing = true
+        previewIndex = min(max(stepIndex, 0), plan.steps.count - 1)
+        speakCurrent(force: true)
+    }
+
+    func previewMove(_ delta: Int) {
+        guard previewing, let plan, !plan.steps.isEmpty else { return }
+        previewIndex = min(max(0, previewIndex + delta), plan.steps.count - 1)
+        speakCurrent(force: true)
+    }
+
+    func endPreview() {
+        previewing = false
+        speakCurrent(force: true)
     }
 
     func toggleVoice() {
@@ -307,6 +329,8 @@ final class VisitStore: ObservableObject {
                 await MainActor.run {
                     self.plan = next
                     self.stepIndex = 0
+                    self.previewing = false
+                    self.previewIndex = 0
                     self.campus = false
                     self.showCampusButton = next.insidePath.count >= 2 || next.steps.contains { $0.phase == "indoor" }
                     self.campusPrompt = false
@@ -345,6 +369,7 @@ final class VisitStore: ObservableObject {
         campusHandoff = false
         travelMode = "walk"
         locator.setMode("walk")
+        previewing = false
         if let index = plan?.steps.firstIndex(where: { $0.phase == "indoor" }) {
             stepIndex = index
         }
@@ -371,6 +396,8 @@ final class VisitStore: ObservableObject {
         campusPrompt = false
         campusStarted = nil
         legStarted = nil
+        previewing = false
+        previewIndex = 0
         self.arrived = false
         needsConfirm = false
         choosingPlace = false
@@ -574,6 +601,8 @@ final class VisitStore: ObservableObject {
                 let next = try await KeirosClient.navigate(token: access, body: body)
                 await MainActor.run {
                     self.plan = next
+                    self.previewing = false
+                    self.previewIndex = 0
                     self.campusPrompt = false
                     self.campusHandoff = false
                     self.campusPromptDismissed = false
@@ -1022,6 +1051,8 @@ final class VisitStore: ObservableObject {
             let next = try await KeirosClient.navigate(token: access, body: body)
             await MainActor.run {
                 self.plan = next
+                self.previewing = false
+                self.previewIndex = 0
                 self.stepIndex = self.campus ? (next.steps.firstIndex { $0.phase == "indoor" } ?? 0) : 0
                 self.rerouting = false
                 self.speakCurrent(force: true)

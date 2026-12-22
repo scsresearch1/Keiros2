@@ -482,9 +482,24 @@ struct TripScreen: View {
 
     private var card: some View {
         VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                modeChip("Drive", "drive")
+                modeChip("Walk", "walk")
+                Spacer()
+                Button(store.previewing ? "Live" : "Preview") {
+                    if store.previewing { store.endPreview() } else { store.startPreview() }
+                }
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(KeirosColor.teal)
+            }
             Text(store.guideStep?.instruction ?? "Starting the route")
                 .font(.title3.bold())
                 .foregroundStyle(.white)
+            if store.previewing, let plan = store.plan {
+                Text("Step \(store.previewIndex + 1) of \(plan.steps.count)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(KeirosColor.secondary)
+            }
             if let tour = store.tour {
                 Text(tourProgress(tour))
                     .font(.subheadline.weight(.semibold))
@@ -500,19 +515,27 @@ struct TripScreen: View {
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(KeirosColor.teal)
             }
-            HStack {
-                meta(distanceText)
-                meta(etaText)
-                meta(store.travelMode == "drive" ? "Drive" : "Walk")
-                meta(store.plan?.traffic == "Pedestrian" ? "" : (store.plan?.traffic ?? ""))
-            }
+            Text(tripMetaLine)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(KeirosColor.text)
             if let weather = store.plan?.weather, !weather.isEmpty {
-                Text(weatherLine(weather)).font(.subheadline).foregroundStyle(KeirosColor.secondary)
+                Text("Weather \(weatherLine(weather))")
+                    .font(.subheadline)
+                    .foregroundStyle(KeirosColor.secondary)
             }
             HStack {
-                Button(store.voiceOn ? "Mute" : "Voice on", action: store.toggleVoice)
-                    .foregroundStyle(KeirosColor.teal)
-                if store.campus, store.tour == nil {
+                if store.previewing {
+                    Button("Previous") { store.previewMove(-1) }
+                        .foregroundStyle(KeirosColor.teal)
+                        .disabled(store.previewIndex <= 0)
+                    Button("Next") { store.previewMove(1) }
+                        .foregroundStyle(KeirosColor.teal)
+                        .disabled(store.previewIndex >= (store.plan?.steps.count ?? 1) - 1)
+                } else {
+                    Button(store.voiceOn ? "Mute" : "Voice on", action: store.toggleVoice)
+                        .foregroundStyle(KeirosColor.teal)
+                }
+                if store.campus, store.tour == nil, !store.previewing {
                     Button("Change place") { store.choosingPlace = true }
                         .foregroundStyle(.white)
                 }
@@ -535,12 +558,40 @@ struct TripScreen: View {
         return "Stop \(current) of \(total) · \(name)"
     }
 
+    private var trafficLevel: String {
+        let level = store.plan?.traffic.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if level.isEmpty || level == "Pedestrian" { return "" }
+        return level
+    }
+
+    private var tripMetaLine: String {
+        var parts: [String] = []
+        if !distanceText.isEmpty { parts.append("Distance \(distanceText)") }
+        if !etaText.isEmpty { parts.append("Time \(etaText)") }
+        if !trafficLevel.isEmpty { parts.append("Traffic \(trafficLevel)") }
+        return parts.joined(separator: "  ·  ")
+    }
+
     private var distanceText: String {
+        if store.previewing, let step = store.guideStep {
+            return DemoJourney.formatDistanceM(step.distanceM)
+        }
         if let remain = store.stepRemainM {
             return DemoJourney.formatDistanceM(remain)
         }
         guard let step = store.guideStep else { return "" }
         return DemoJourney.formatDistanceM(step.distanceM)
+    }
+
+    private func modeChip(_ title: String, _ mode: String) -> some View {
+        let selected = store.travelMode == mode
+        return Button(title) { store.setMode(mode) }
+            .font(.subheadline.weight(.bold))
+            .foregroundStyle(selected ? Color(red: 0.02, green: 0.16, blue: 0.16) : .white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(selected ? KeirosColor.teal : Color.white.opacity(0.12))
+            .clipShape(Capsule())
     }
 
     private var etaText: String {
@@ -553,12 +604,6 @@ struct TripScreen: View {
             return "\(summary) · \(Int(temp.rounded()))°F"
         }
         return summary
-    }
-
-    private func meta(_ text: String) -> some View {
-        Text(text)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(KeirosColor.text)
     }
 }
 
