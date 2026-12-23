@@ -32,6 +32,7 @@ final class VisitStore: ObservableObject {
     @Published var stepIndex = 0
     @Published var previewing = false
     @Published var previewIndex = 0
+    @Published var routeUpdating = false
     @Published var campus = false
     @Published var showCampusButton = false
     @Published var campusPrompt = false
@@ -65,6 +66,7 @@ final class VisitStore: ObservableObject {
     private var modeStreak = 0
     private var rerouting = false
     private var lastReroute = Date.distantPast
+    private var pendingModeReroute: String?
     private var spokenStep = ""
     private var spokenStepId = ""
     private var campusStarted: Date?
@@ -96,10 +98,31 @@ final class VisitStore: ObservableObject {
 
     var guideStep: NavStep? {
         guard let plan else { return nil }
-        if previewing, plan.steps.indices.contains(previewIndex) { return plan.steps[previewIndex] }
+        if previewing, previewSteps.indices.contains(previewIndex) { return previewSteps[previewIndex] }
         if campus { return currentStep }
         if let step = currentStep, step.phase != "indoor" { return step }
         return plan.steps.first { $0.phase != "indoor" } ?? currentStep
+    }
+
+    /// Drive / Walk preview follows the outdoor maneuvers on the map.
+    var previewSteps: [NavStep] {
+        guard let plan else { return [] }
+        if campus {
+            let indoor = plan.steps.filter { $0.phase == "indoor" }
+            return indoor.isEmpty ? plan.steps : indoor
+        }
+        let outdoor = plan.steps.filter { $0.phase != "indoor" }
+        return outdoor.isEmpty ? plan.steps : outdoor
+    }
+
+    var previewStep: NavStep? {
+        guard previewing, previewSteps.indices.contains(previewIndex) else { return nil }
+        return previewSteps[previewIndex]
+    }
+
+    var previewNextStep: NavStep? {
+        guard previewing, previewSteps.indices.contains(previewIndex + 1) else { return nil }
+        return previewSteps[previewIndex + 1]
     }
 
     init() {
@@ -274,19 +297,24 @@ final class VisitStore: ObservableObject {
         travelMode = mode
         locator.setMode(mode)
         modeHoldUntil = Date().addingTimeInterval(90)
-        if changed, plan != nil { Task { await reroute(reason: mode) } }
+        guard changed, plan != nil else { return }
+        pendingModeReroute = mode
+        routeUpdating = true
+        message = mode == "drive" ? "Finding the drive route…" : "Finding the walk route…"
+        Task { await reroute(reason: mode, force: true) }
     }
 
     func startPreview() {
-        guard let plan, !plan.steps.isEmpty else { return }
+        guard !previewSteps.isEmpty else { return }
         previewing = true
-        previewIndex = min(max(stepIndex, 0), plan.steps.count - 1)
+        previewIndex = 0
+        campusPrompt = false
         speakCurrent(force: true)
     }
 
     func previewMove(_ delta: Int) {
-        guard previewing, let plan, !plan.steps.isEmpty else { return }
-        previewIndex = min(max(0, previewIndex + delta), plan.steps.count - 1)
+        guard previewing, !previewSteps.isEmpty else { return }
+        previewIndex = min(max(0, previewIndex + delta), previewSteps.count - 1)
         speakCurrent(force: true)
     }
 
@@ -806,6 +834,7 @@ final class VisitStore: ObservableObject {
             }
         }
         guard screen == .navigating, let plan else { return }
+        if previewing { return }
         updateRemain(location, plan: plan)
         follow(location, plan: plan)
     }
@@ -1035,9 +1064,20 @@ final class VisitStore: ObservableObject {
         }
     }
 
-    private func reroute(reason: String) async {
-        guard !rerouting, let origin = userFix, let current = plan else { return }
-        if Date().timeIntervalSince(lastReroute) < 8 { return }
+    private func reroute(reason: String, force: Bool = false) async {
+        if rerouting {
+            if force { pendingModeReroute = reason }
+            return
+        }
+        guard let origin = userFix ?? locator.latest, let current = plan else {
+            if force {
+                routeUpdating = false
+                message = "Turn on location so the route can update from where you are."
+            }
+            return
+        }
+        if !force, Date().timeIntervalSince(lastReroute) < 8 { return }
+        if force { routeUpdating = true }
         rerouting = true
         lastReroute = Date()
         offRouteStreak = 0
@@ -1054,14 +1094,28 @@ final class VisitStore: ObservableObject {
                 self.previewing = false
                 self.previewIndex = 0
                 self.stepIndex = self.campus ? (next.steps.firstIndex { $0.phase == "indoor" } ?? 0) : 0
+                self.stepRemainM = next.steps.first?.distanceM
                 self.rerouting = false
+                self.routeUpdating = false
+                if self.message == "Finding the drive route…" || self.message == "Finding the walk route…" {
+                    self.message = nil
+                }
                 self.speakCurrent(force: true)
             }
         } catch {
             await MainActor.run {
                 self.rerouting = false
+                self.routeUpdating = false
                 self.message = error.localizedDescription
             }
+        }
+        if let pending = pendingModeReroute, pending != reason || force {
+            pendingModeReroute = nil
+            if pending != reason {
+                await reroute(reason: pending, force: true)
+            }
+        } else {
+            pendingModeReroute = nil
         }
     }
 

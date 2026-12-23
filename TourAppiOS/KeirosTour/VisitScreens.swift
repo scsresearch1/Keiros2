@@ -255,13 +255,13 @@ struct TripScreen: View {
     var body: some View {
         ZStack {
             map
-            if store.campusPrompt && !store.campus {
+            if store.campusPrompt && !store.campus && !store.previewing {
                 campusPrompt
                     .padding(.horizontal, 24)
             }
             VStack(spacing: 10) {
                 Spacer()
-                if store.showCampusButton && !store.campus && !store.campusPrompt {
+                if store.showCampusButton && !store.campus && !store.campusPrompt && !store.previewing {
                     Button(action: store.enterCampus) {
                         Text("On Campus navigation")
                             .font(.headline)
@@ -296,7 +296,14 @@ struct TripScreen: View {
                 userLongitude: store.userFix?.coordinate.longitude,
                 userHeading: store.userHeading,
                 userAccuracy: store.userAccuracy,
-                userSpeed: store.userSpeed
+                userSpeed: store.userSpeed,
+                travelMode: store.travelMode,
+                previewing: store.previewing,
+                previewIndex: store.previewIndex,
+                previewLatitude: store.previewStep?.latitude,
+                previewLongitude: store.previewStep?.longitude,
+                previewNextLatitude: store.previewNextStep?.latitude,
+                previewNextLongitude: store.previewNextStep?.longitude
             )
                 .ignoresSafeArea()
         } else {
@@ -495,8 +502,8 @@ struct TripScreen: View {
             Text(store.guideStep?.instruction ?? "Starting the route")
                 .font(.title3.bold())
                 .foregroundStyle(.white)
-            if store.previewing, let plan = store.plan {
-                Text("Step \(store.previewIndex + 1) of \(plan.steps.count)")
+            if store.previewing, !store.previewSteps.isEmpty {
+                Text("Step \(store.previewIndex + 1) of \(store.previewSteps.count)  ·  \(DemoJourney.formatDistanceM(store.guideStep?.distanceM ?? 0))")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(KeirosColor.secondary)
             }
@@ -505,10 +512,10 @@ struct TripScreen: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(KeirosColor.teal)
             }
-            if let message = store.message, store.tour != nil {
+            if let message = store.message {
                 Text(message)
                     .font(.subheadline)
-                    .foregroundStyle(store.arrived ? KeirosColor.secondary : KeirosColor.danger)
+                    .foregroundStyle(store.arrived || store.routeUpdating ? KeirosColor.secondary : KeirosColor.danger)
             }
             if store.tourNeedsRetry {
                 Button("Continue tour") { store.continueTour() }
@@ -526,11 +533,11 @@ struct TripScreen: View {
             HStack {
                 if store.previewing {
                     Button("Previous") { store.previewMove(-1) }
-                        .foregroundStyle(KeirosColor.teal)
+                        .foregroundStyle(store.previewIndex <= 0 ? KeirosColor.secondary : KeirosColor.teal)
                         .disabled(store.previewIndex <= 0)
                     Button("Next") { store.previewMove(1) }
-                        .foregroundStyle(KeirosColor.teal)
-                        .disabled(store.previewIndex >= (store.plan?.steps.count ?? 1) - 1)
+                        .foregroundStyle(store.previewIndex >= store.previewSteps.count - 1 ? KeirosColor.secondary : KeirosColor.teal)
+                        .disabled(store.previewIndex >= store.previewSteps.count - 1)
                 } else {
                     Button(store.voiceOn ? "Mute" : "Voice on", action: store.toggleVoice)
                         .foregroundStyle(KeirosColor.teal)

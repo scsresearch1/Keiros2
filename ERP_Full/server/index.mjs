@@ -286,6 +286,16 @@ function propertyAllowed(auth, ids) {
   return ids.filter((id) => id != null && String(id).length > 0).some((id) => String(id) === allowed)
 }
 
+/** Indoor exit and destination routing may only use pins from the trip property. */
+function onTripProperty(loc, building, complex, unit, auth) {
+  if (!loc) return false
+  if (!propertyAllowed(auth, [loc.propertyId, loc.complexId, loc.buildingId])) return false
+  const ids = [complex?.id, building?.complexId, building?.id, unit?.complexId, unit?.propertyId, unit?.buildingId]
+    .filter((id) => id != null && String(id).length > 0)
+    .map(String)
+  return [loc.complexId, loc.propertyId, loc.buildingId].some((id) => id != null && ids.includes(String(id)))
+}
+
 function codeIsActive(row, now = Date.now()) {
   const status = String(row?.status || '')
   if (!row || status === 'Revoked' || status === 'Expired' || (status && status !== 'Active')) return false
@@ -815,10 +825,11 @@ app.post('/api/v1/navigate', (req, res) =>
     const complex =
       complexes.find((c) => c.id === (complexId || building.complexId || unit.complexId)) ?? null
 
-    // Prefer mapped locations; label enrichment + stair routing live in indoor.mjs.
-    const indoorPool = locations.filter((l) => l.mapped !== false)
+    // Prefer mapped locations on this property only. A nearby pin from another
+    // building must not start the trip with that building's indoor exit.
+    const indoorPool = locations.filter((l) => l.mapped !== false && onTripProperty(l, building, complex, unit, auth))
     const accessible = req.body?.accessible === true
-    let indoor = buildIndoorJourney(unit, indoorPool.length ? indoorPool : locations, { accessible })
+    let indoor = buildIndoorJourney(unit, indoorPool, { accessible })
     const complexKey = complex?.id || building.complexId || unit.complexId || null
     let pickedRoute = pickStoredRoute(routes, unit, complexKey, building.id)
     let resolvedStops = pickedRoute ? resolveStoredStops(pickedRoute.nodeNames, locations, complexKey) : null
@@ -935,7 +946,7 @@ app.post('/api/v1/navigate', (req, res) =>
     // If the live/custom start is inside a mapped building, plan exit indoor first.
     // Outdoor corridor then begins at that building's exit door (not the indoor pin).
     const indoorExit = explicitStart
-      ? buildIndoorExitJourney(origin, indoorPool.length ? indoorPool : locations, { accessible })
+      ? buildIndoorExitJourney(origin, indoorPool, { accessible })
       : null
     const outdoorStart =
       indoorExit?.exit &&

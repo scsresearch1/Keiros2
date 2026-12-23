@@ -323,20 +323,36 @@ enum KeirosClient {
         let weather = object["weather"] as? [String: Any] ?? [:]
         let traffic = outdoor["traffic"] as? [String: Any] ?? [:]
         let destination = object["destination"] as? [String: Any] ?? [:]
-        let entrance = object["entrance"] as? [String: Any] ?? outdoor["entrance"] as? [String: Any] ?? [:]
         let journey = object["journey"] as? [String: Any] ?? [:]
-        let steps = DemoJourney.prepare((journey["steps"] as? [[String: Any]] ?? []).enumerated().map { index, row in
-            navStep(row, fallbackId: "step-\(index)")
-        })
         let destLat = JSONValue.double(destination["latitude"]) ?? 0
         let destLng = JSONValue.double(destination["longitude"]) ?? 0
+        let entrance = object["entrance"] as? [String: Any] ?? outdoor["entrance"] as? [String: Any] ?? [:]
+        let entranceLat = JSONValue.double(entrance["latitude"])
+        let entranceLng = JSONValue.double(entrance["longitude"])
+        let destinationPoint = CLLocationCoordinate2D(latitude: destLat, longitude: destLng)
+        let entrancePoint = (entranceLat != nil && entranceLng != nil)
+            ? CLLocationCoordinate2D(latitude: entranceLat!, longitude: entranceLng!)
+            : nil
+        let steps = keepCampusSteps(
+            DemoJourney.prepare((journey["steps"] as? [[String: Any]] ?? []).enumerated().map { index, row in
+                navStep(row, fallbackId: "step-\(index)")
+            }),
+            destination: destinationPoint,
+            entrance: entrancePoint
+        )
         let originRow = object["origin"] as? [String: Any] ?? [:]
         let originLat = JSONValue.double(originRow["latitude"])
         let originLng = JSONValue.double(originRow["longitude"])
         var path = coordinates(from: outdoor["geometry"])
         let walk = object["walk"] as? [String: Any] ?? outdoor["walk"] as? [String: Any] ?? [:]
         let walkPath = coordinates(from: walk["geometry"])
-        if path.count <= 1, walkPath.count > 1 { path = walkPath }
+        let driveProfile = JSONValue.string(outdoor["profile"]).lowercased()
+        let walkOnly = driveProfile == "foot" || ((outdoor["steps"] as? [[String: Any]] ?? []).isEmpty && walkPath.count > 1)
+        if walkOnly, walkPath.count > 1 {
+            path = walkPath
+        } else if path.count <= 1, walkPath.count > 1 {
+            path = walkPath
+        }
         let inside = object["insideRoute"] as? [String: Any] ?? [:]
         let insideStops = inside["stops"] as? [[String: Any]] ?? []
         let insidePath = insideStops.compactMap { row -> CLLocationCoordinate2D? in
@@ -365,8 +381,9 @@ enum KeirosClient {
                 longitude: step.longitude
             ))
         }
-        let entranceLat = JSONValue.double(entrance["latitude"])
-        let entranceLng = JSONValue.double(entrance["longitude"])
+        campusPoints = campusPoints.filter { point in
+            onCampus(latitude: point.latitude, longitude: point.longitude, destination: destinationPoint, entrance: entrancePoint)
+        }
         return NavPlan(
             sessionId: JSONValue.string(object["sessionId"]),
             distanceMiles: JSONValue.double(outdoor["distanceMiles"]) ?? 0,
@@ -378,13 +395,38 @@ enum KeirosClient {
             insidePath: insidePath,
             campusPoints: campusPoints,
             steps: steps,
-            entrance: (entranceLat != nil && entranceLng != nil) ? CLLocationCoordinate2D(latitude: entranceLat!, longitude: entranceLng!) : nil,
+            entrance: entrancePoint,
             origin: (originLat != nil && originLng != nil)
                 ? CLLocationCoordinate2D(latitude: originLat!, longitude: originLng!)
                 : (path.first ?? CLLocationCoordinate2D(latitude: destLat, longitude: destLng)),
             destinationName: JSONValue.string(destination["label"]),
             destination: CLLocationCoordinate2D(latitude: destLat, longitude: destLng)
         )
+    }
+
+    /// Drop indoor exit steps that belong to another building. Those survey pins
+    /// sit within 45 m of a live start and otherwise replace the road maneuvers.
+    private static func keepCampusSteps(_ steps: [NavStep], destination: CLLocationCoordinate2D, entrance: CLLocationCoordinate2D?) -> [NavStep] {
+        steps.filter { step in
+            guard step.phase == "indoor" else { return true }
+            let exitCue = step.indoorKind == "exit"
+                || step.instruction.range(of: #"^start inside at |^exit at "#, options: [.regularExpression, .caseInsensitive]) != nil
+            guard exitCue else { return true }
+            return onCampus(latitude: step.latitude, longitude: step.longitude, destination: destination, entrance: entrance)
+        }
+    }
+
+    private static func onCampus(latitude: Double, longitude: Double, destination: CLLocationCoordinate2D, entrance: CLLocationCoordinate2D?) -> Bool {
+        guard latitude.isFinite, longitude.isFinite, !(latitude == 0 && longitude == 0) else { return false }
+        let here = CLLocation(latitude: latitude, longitude: longitude)
+        let campusM: CLLocationDistance = 2500
+        if here.distance(from: CLLocation(latitude: destination.latitude, longitude: destination.longitude)) <= campusM {
+            return true
+        }
+        if let entrance {
+            return here.distance(from: CLLocation(latitude: entrance.latitude, longitude: entrance.longitude)) <= campusM
+        }
+        return false
     }
 
     private static func campusPointsFrom(_ rows: [[String: Any]]) -> [CampusPoint] {

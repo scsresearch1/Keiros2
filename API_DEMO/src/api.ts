@@ -506,7 +506,7 @@ export async function navigate(
     result.destination.latitude,
     result.destination.longitude,
   )
-  return ensureOriginExitIndoor(result)
+  return dropForeignExitIndoor(ensureOriginExitIndoor(result))
 }
 
 /** One compact complete write — no GPS, geometry, or step payload. */
@@ -555,6 +555,53 @@ export async function reportNavigationProgress(
 }
 
 const INSIDE_START_M = 45
+const CAMPUS_EXIT_M = 2500
+
+function nearTripCampus(
+  latitude: number,
+  longitude: number,
+  result: NavigateResult,
+) {
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return false
+  const here = { latitude, longitude }
+  if (metersBetween(here, result.destination) <= CAMPUS_EXIT_M) return true
+  if (result.entrance && metersBetween(here, result.entrance) <= CAMPUS_EXIT_M) return true
+  return false
+}
+
+/** A live start can sit on another property's survey pin. Keep only this trip's exit. */
+function dropForeignExitIndoor(result: NavigateResult): NavigateResult {
+  const steps = result.journey.steps
+    .filter((step) => {
+      if (step.phase !== 'indoor') return true
+      const exitCue =
+        step.indoorKind === 'exit' || /^(start inside at |exit at )/i.test(step.instruction || '')
+      if (!exitCue) return true
+      return nearTripCampus(step.latitude, step.longitude, result)
+    })
+    .map((step, index) => ({ ...step, index }))
+  const start = result.indoor?.exit?.start as { latitude?: number; longitude?: number } | null | undefined
+  const foreignExit = Boolean(
+    start &&
+      Number.isFinite(Number(start.latitude)) &&
+      Number.isFinite(Number(start.longitude)) &&
+      !nearTripCampus(Number(start.latitude), Number(start.longitude), result),
+  )
+  if (!foreignExit && steps.length === result.journey.steps.length) return result
+  return {
+    ...result,
+    indoor: foreignExit ? { ...result.indoor, exit: undefined } : result.indoor,
+    map3d: result.map3d
+      ? { ...result.map3d, exitRouteStops: foreignExit ? [] : result.map3d.exitRouteStops }
+      : result.map3d,
+    journey: {
+      ...result.journey,
+      steps,
+      totalSteps: steps.length,
+      indoorSteps: steps.filter((step) => step.phase === 'indoor').length,
+    },
+  }
+}
 
 function metersBetween(
   a: { latitude: number; longitude: number },

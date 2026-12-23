@@ -13,6 +13,13 @@ struct GoogleRouteMap: UIViewRepresentable {
     var userHeading: Double = -1
     var userAccuracy: Double = 15
     var userSpeed: Double = -1
+    var previewing = false
+    var previewIndex = 0
+    var previewLatitude: Double?
+    var previewLongitude: Double?
+    var previewNextLatitude: Double?
+    var previewNextLongitude: Double?
+    var travelMode = "walk"
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -39,7 +46,14 @@ struct GoogleRouteMap: UIViewRepresentable {
             userLongitude: userLongitude,
             userHeading: userHeading,
             userAccuracy: userAccuracy,
-            userSpeed: userSpeed
+            userSpeed: userSpeed,
+            previewing: previewing,
+            previewIndex: previewIndex,
+            previewLatitude: previewLatitude,
+            previewLongitude: previewLongitude,
+            previewNextLatitude: previewNextLatitude,
+            previewNextLongitude: previewNextLongitude,
+            travelMode: travelMode
         )
     }
 
@@ -48,6 +62,7 @@ struct GoogleRouteMap: UIViewRepresentable {
         private var ready = false
         private var pending: String?
         private var drawnSession = ""
+        private var drawnSignature = ""
 
         func attach(_ view: WKWebView) {
             webView = view
@@ -66,7 +81,14 @@ struct GoogleRouteMap: UIViewRepresentable {
             userLongitude: Double?,
             userHeading: Double,
             userAccuracy: Double,
-            userSpeed: Double
+            userSpeed: Double,
+            previewing: Bool,
+            previewIndex: Int,
+            previewLatitude: Double?,
+            previewLongitude: Double?,
+            previewNextLatitude: Double?,
+            previewNextLongitude: Double?,
+            travelMode: String
         ) {
             var payload: [String: Any] = [
                 "sessionId": sessionId,
@@ -85,11 +107,32 @@ struct GoogleRouteMap: UIViewRepresentable {
                 payload["accuracy"] = userAccuracy
                 payload["speed"] = userSpeed
             }
+            payload["previewing"] = previewing
+            payload["previewIndex"] = previewIndex
+            payload["previewKey"] = previewing ? "\(sessionId):\(previewIndex)" : ""
+            payload["travelMode"] = travelMode
+            let signature = [
+                sessionId,
+                travelMode,
+                String(path.count),
+                path.first.map { "\($0.latitude),\($0.longitude)" } ?? "",
+                path.last.map { "\($0.latitude),\($0.longitude)" } ?? "",
+                String(insidePath.count),
+            ].joined(separator: "|")
+            if previewing, let previewLatitude, let previewLongitude, Self.isPlaced(previewLatitude, previewLongitude) {
+                payload["preview"] = [previewLatitude, previewLongitude]
+            }
+            if previewing, let previewNextLatitude, let previewNextLongitude, Self.isPlaced(previewNextLatitude, previewNextLongitude) {
+                payload["previewNext"] = [previewNextLatitude, previewNextLongitude]
+            }
             guard let data = try? JSONSerialization.data(withJSONObject: payload),
                   let json = String(data: data, encoding: .utf8) else { return }
             if ready {
-                let redraw = sessionId != drawnSession
-                if redraw { drawnSession = sessionId }
+                let redraw = signature != drawnSignature
+                if redraw {
+                    drawnSession = sessionId
+                    drawnSignature = signature
+                }
                 let script = "window.keirosShow && window.keirosShow(\(json), \(redraw ? "true" : "false"));"
                 webView?.evaluateJavaScript(script, completionHandler: nil)
             } else {
@@ -97,10 +140,15 @@ struct GoogleRouteMap: UIViewRepresentable {
             }
         }
 
+        private static func isPlaced(_ latitude: Double, _ longitude: Double) -> Bool {
+            abs(latitude) <= 90 && abs(longitude) <= 180 && !(latitude == 0 && longitude == 0)
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             ready = true
             if let pending {
                 drawnSession = ""
+                drawnSignature = ""
                 webView.evaluateJavaScript(pending, completionHandler: nil)
                 self.pending = nil
             }
@@ -127,6 +175,10 @@ struct GoogleRouteMap: UIViewRepresentable {
               let smoothPos = null;
               let lastUser = null;
               let routePath = [];
+              let previewLine = null;
+              let previewMarker = null;
+              let previewKey = '';
+              let previewingNow = false;
               function readStoredMapTypeId() {
                 try {
                   const value = localStorage.getItem(MAP_TYPE_STORAGE);
@@ -225,6 +277,121 @@ struct GoogleRouteMap: UIViewRepresentable {
                   lng: prev.lng + (next.lng - prev.lng) * boost
                 };
               }
+              function nearestIndex(path, point) {
+                if (!path || !path.length || !point) return 0;
+                let best = 0;
+                let bestDist = Infinity;
+                for (let i = 0; i < path.length; i++) {
+                  const dist = metersBetween(path[i], point);
+                  if (dist < bestDist) {
+                    bestDist = dist;
+                    best = i;
+                  }
+                }
+                return best;
+              }
+              function clearPreviewMarks() {
+                if (previewLine) {
+                  previewLine.setMap(null);
+                  previewLine = null;
+                }
+                if (previewMarker) {
+                  previewMarker.setMap(null);
+                  previewMarker = null;
+                }
+              }
+              function fitRouteOverview(payload) {
+                if (!map) return;
+                const path = (payload.path || []).map(function(pair) {
+                  return { lat: pair[0], lng: pair[1] };
+                });
+                const insidePath = (payload.insidePath || []).map(function(pair) {
+                  return { lat: pair[0], lng: pair[1] };
+                });
+                if (path.length >= 2 || insidePath.length >= 2) {
+                  const bounds = new google.maps.LatLngBounds();
+                  path.forEach(function(point) { bounds.extend(point); });
+                  insidePath.forEach(function(point) { bounds.extend(point); });
+                  if (payload.start) bounds.extend({ lat: payload.start[0], lng: payload.start[1] });
+                  if (payload.destination) bounds.extend({ lat: payload.destination[0], lng: payload.destination[1] });
+                  map.fitBounds(bounds, 56);
+                }
+              }
+              function applyPreview(payload) {
+                if (!map) return;
+                if (!payload.previewing) {
+                  clearPreviewMarks();
+                  if (previewingNow) {
+                    previewingNow = false;
+                    previewKey = '';
+                    fitRouteOverview(payload);
+                  }
+                  return;
+                }
+                if (!payload.preview) return;
+                previewingNow = true;
+                const here = { lat: payload.preview[0], lng: payload.preview[1] };
+                const next = payload.previewNext
+                  ? { lat: payload.previewNext[0], lng: payload.previewNext[1] }
+                  : null;
+                const path = routePath.length ? routePath : [];
+                const startIndex = nearestIndex(path, here);
+                const endIndex = next ? nearestIndex(path, next) : Math.min(path.length - 1, startIndex + 1);
+                const from = Math.min(startIndex, endIndex);
+                const to = Math.max(startIndex, endIndex);
+                const slice = path.slice(from, to + 1);
+                if (slice.length >= 2) {
+                  if (!previewLine) {
+                    previewLine = new google.maps.Polyline({
+                      path: slice,
+                      map: map,
+                      strokeColor: '#ffffff',
+                      strokeOpacity: 0.95,
+                      strokeWeight: 8,
+                      zIndex: 20
+                    });
+                  } else {
+                    previewLine.setPath(slice);
+                    previewLine.setMap(map);
+                  }
+                } else if (previewLine) {
+                  previewLine.setMap(null);
+                  previewLine = null;
+                }
+                if (!previewMarker) {
+                  previewMarker = new google.maps.Marker({
+                    position: here,
+                    map: map,
+                    zIndex: 60,
+                    optimized: false,
+                    icon: {
+                      path: google.maps.SymbolPath.CIRCLE,
+                      scale: 8,
+                      fillColor: '#ffffff',
+                      fillOpacity: 1,
+                      strokeColor: '#1a73e8',
+                      strokeWeight: 3
+                    }
+                  });
+                } else {
+                  previewMarker.setPosition(here);
+                  previewMarker.setMap(map);
+                }
+                if (payload.previewKey && payload.previewKey === previewKey) return;
+                previewKey = payload.previewKey || '';
+                const bounds = new google.maps.LatLngBounds();
+                bounds.extend(here);
+                path.forEach(function(point) {
+                  if (metersBetween(point, here) <= 140) bounds.extend(point);
+                });
+                if (next && metersBetween(here, next) <= 180) bounds.extend(next);
+                map.fitBounds(bounds, { top: 72, right: 36, bottom: 260, left: 36 });
+                google.maps.event.addListenerOnce(map, 'idle', function() {
+                  const zoom = map.getZoom() || 17;
+                  if (zoom > 18) map.setZoom(18);
+                  if (zoom < 16) map.setZoom(16);
+                });
+              }
               function placeUser(payload) {
                 if (!map || !payload.user) return;
                 const here = { lat: payload.user[0], lng: payload.user[1] };
@@ -315,8 +482,10 @@ struct GoogleRouteMap: UIViewRepresentable {
                 }
                 if (redraw === false && map) {
                   placeUser(payload);
+                  applyPreview(payload);
                   return;
                 }
+                previewKey = '';
                 const path = (payload.path || []).map(function(pair) {
                   return { lat: pair[0], lng: pair[1] };
                 });
@@ -331,13 +500,35 @@ struct GoogleRouteMap: UIViewRepresentable {
                 if (startMarker) startMarker.setMap(null);
                 if (destMarker) destMarker.setMap(null);
                 if (path.length >= 2) {
-                  line = new google.maps.Polyline({
-                    path: path,
-                    map: map,
-                    strokeColor: '#1a73e8',
-                    strokeOpacity: 1,
-                    strokeWeight: 6
-                  });
+                  if (payload.travelMode === 'walk') {
+                    line = new google.maps.Polyline({
+                      path: path,
+                      map: map,
+                      strokeOpacity: 0,
+                      strokeWeight: 0,
+                      icons: [{
+                        icon: {
+                          path: google.maps.SymbolPath.CIRCLE,
+                          fillColor: '#ea4335',
+                          fillOpacity: 1,
+                          strokeColor: '#ffffff',
+                          strokeWeight: 1.5,
+                          strokeOpacity: 1,
+                          scale: 5
+                        },
+                        offset: '0',
+                        repeat: '14px'
+                      }]
+                    });
+                  } else {
+                    line = new google.maps.Polyline({
+                      path: path,
+                      map: map,
+                      strokeColor: '#1a73e8',
+                      strokeOpacity: 1,
+                      strokeWeight: 6
+                    });
+                  }
                 }
                 const insidePath = (payload.insidePath || []).map(function(pair) {
                   return { lat: pair[0], lng: pair[1] };
@@ -393,6 +584,7 @@ struct GoogleRouteMap: UIViewRepresentable {
                   }
                 }
                 placeUser(payload);
+                applyPreview(payload);
               };
               const script = document.createElement('script');
               script.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(mapsKey);
