@@ -297,13 +297,13 @@ struct TripScreen: View {
                 userHeading: store.userHeading,
                 userAccuracy: store.userAccuracy,
                 userSpeed: store.userSpeed,
-                travelMode: store.travelMode,
                 previewing: store.previewing,
                 previewIndex: store.previewIndex,
                 previewLatitude: store.previewStep?.latitude,
                 previewLongitude: store.previewStep?.longitude,
                 previewNextLatitude: store.previewNextStep?.latitude,
-                previewNextLongitude: store.previewNextStep?.longitude
+                previewNextLongitude: store.previewNextStep?.longitude,
+                travelMode: store.travelMode
             )
                 .ignoresSafeArea()
         } else {
